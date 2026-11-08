@@ -1,0 +1,51 @@
+{
+  "profile": "edge",
+  "docker_caps": {
+    "ts-node-core-1": {
+      "container": "ts-cluster-worker",
+      "cpus": 1.35,
+      "cpu_shares": 2048,
+      "memory_mib": 1024
+    },
+    "ts-node-core-2": {
+      "container": "ts-cluster-worker2",
+      "cpus": 1.35,
+      "cpu_shares": 2048,
+      "memory_mib": 1024
+    },
+    "ts-node-edge-1": {
+      "container": "ts-cluster-worker3",
+      "cpus": 0.85,
+      "cpu_shares": 1024,
+      "memory_mib": 800
+    },
+    "ts-node-edge-2": {
+      "container": "ts-cluster-worker4",
+      "cpus": 0.85,
+      "cpu_shares": 1024,
+      "memory_mib": 800
+    }
+  },
+  "speeds": {
+    "ts-node-core-1": {
+      "cpu": 1.0,
+      "memory": 1.0,
+      "io": 1.0
+    },
+    "ts-node-core-2": {
+      "cpu": 1.0,
+      "memory": 1.0,
+      "io": 1.0
+    },
+    "ts-node-edge-1": {
+      "cpu": 0.35,
+      "memory": 0.35,
+      "io": 0.35
+    },
+    "ts-node-edge-2": {
+      "cpu": 0.35,
+      "memory": 0.35,
+      "io": 0.35
+    }
+  }
+}

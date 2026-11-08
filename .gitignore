@@ -61,6 +61,7 @@ cover/
 
 # Django stuff:
 *.log
+!results/node2-m2/*.log
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
@@ -149,6 +150,7 @@ celerybeat.pid
 .env
 .envrc
 .venv
+.venv-node2/
 env/
 venv/
 ENV/

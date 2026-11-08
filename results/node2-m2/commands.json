@@ -1,0 +1,979 @@
+[
+  {
+    "arguments": [
+      "-m",
+      "pytest",
+      "-q",
+      "tests",
+      "test_simulation.py",
+      "--import-mode=importlib"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:25:18.009348+00:00",
+    "log": "tests.attempt1.log",
+    "name": "tests",
+    "started_at": "2026-11-08T11:25:09.021746+00:00",
+    "wall_seconds": 8.987962958000026
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "run",
+      "--seeds",
+      "0:20",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0",
+      "--policies",
+      "fcfs,random,eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-exploratory-s0-19",
+      "--oracle-max-tasks",
+      "3"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:26:28.916879+00:00",
+    "log": "closed-exploratory-s0-19.attempt1.log",
+    "name": "closed-exploratory-s0-19",
+    "started_at": "2026-11-08T11:25:30.265136+00:00",
+    "wall_seconds": 58.65378029200019
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "workload",
+      "--seeds",
+      "0:20",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0",
+      "--policies",
+      "fcfs,random,eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-exploratory-s0-19"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:27:35.060820+00:00",
+    "log": "workload-exploratory-s0-19.attempt1.log",
+    "name": "workload-exploratory-s0-19",
+    "started_at": "2026-11-08T11:26:28.917636+00:00",
+    "wall_seconds": 66.14547666700037
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "run",
+      "--seeds",
+      "200:250",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-confirmatory-s200-249"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:29:35.557410+00:00",
+    "log": "closed-confirmatory-s200-249.attempt1.log",
+    "name": "closed-confirmatory-s200-249",
+    "started_at": "2026-11-08T11:27:35.061517+00:00",
+    "wall_seconds": 120.5000368750002
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "workload",
+      "--seeds",
+      "200:250",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-confirmatory-s200-249"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:32:10.378464+00:00",
+    "log": "workload-confirmatory-s200-249.attempt1.log",
+    "name": "workload-confirmatory-s200-249",
+    "started_at": "2026-11-08T11:29:35.558385+00:00",
+    "wall_seconds": 154.8253893330002
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "run",
+      "--seeds",
+      "400:450",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-holdout-s400-449"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:34:09.608170+00:00",
+    "log": "closed-holdout-s400-449.attempt1.log",
+    "name": "closed-holdout-s400-449",
+    "started_at": "2026-11-08T11:32:10.379275+00:00",
+    "wall_seconds": 119.23298887500005
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "workload",
+      "--seeds",
+      "400:450",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-holdout-s400-449"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:36:42.904173+00:00",
+    "log": "workload-holdout-s400-449.attempt1.log",
+    "name": "workload-holdout-s400-449",
+    "started_at": "2026-11-08T11:34:09.608933+00:00",
+    "wall_seconds": 153.30049204100033
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "run",
+      "--seeds",
+      "600:650",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-holdout2-s600-649"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:38:42.980250+00:00",
+    "log": "closed-holdout2-s600-649.attempt1.log",
+    "name": "closed-holdout2-s600-649",
+    "started_at": "2026-11-08T11:36:42.905302+00:00",
+    "wall_seconds": 120.07907995799997
+  },
+  {
+    "arguments": [
+      "run_experiment_lab.py",
+      "workload",
+      "--seeds",
+      "600:650",
+      "--sample-uncertainty",
+      "--uncertainty-floor",
+      "0.1",
+      "--policies",
+      "eft,heft,heft-ra,heft-ra-cap,k8s-default,legacy,legacy-v1,legacy-tuned,adaptive-no-preempt,adaptive",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-holdout2-s600-649"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:41:16.413408+00:00",
+    "log": "workload-holdout2-s600-649.attempt1.log",
+    "name": "workload-holdout2-s600-649",
+    "started_at": "2026-11-08T11:38:42.981203+00:00",
+    "wall_seconds": 153.33516095799996
+  },
+  {
+    "arguments": [
+      "run_mechanism_studies.py",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/mechanism-studies.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:42:23.360137+00:00",
+    "log": "mechanism-studies.attempt1.log",
+    "name": "mechanism-studies",
+    "started_at": "2026-11-08T11:41:16.414489+00:00",
+    "wall_seconds": 66.94593349999968
+  },
+  {
+    "arguments": [
+      "tune_legacy_weights.py",
+      "--candidates",
+      "256",
+      "--finalists",
+      "25",
+      "--quiet",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-weight-search.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:42:48.524467+00:00",
+    "log": "legacy-weight-search.attempt1.log",
+    "name": "legacy-weight-search",
+    "started_at": "2026-11-08T11:42:23.360830+00:00",
+    "wall_seconds": 25.163777540999945
+  },
+  {
+    "arguments": [
+      "run_legacy_ablation.py",
+      "--seeds",
+      "300:310",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-factor-ablation.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:43:00.530625+00:00",
+    "log": "legacy-factor-ablation.attempt1.log",
+    "name": "legacy-factor-ablation",
+    "started_at": "2026-11-08T11:42:48.525157+00:00",
+    "wall_seconds": 12.005553125000006
+  },
+  {
+    "arguments": [
+      "run_legacy_factor_stress.py",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-factor-stress.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:43:00.584954+00:00",
+    "log": "legacy-factor-stress.attempt1.log",
+    "name": "legacy-factor-stress",
+    "started_at": "2026-11-08T11:43:00.531346+00:00",
+    "wall_seconds": 0.05365304099996138
+  },
+  {
+    "arguments": [
+      "tune_contextual_policy.py",
+      "--candidates",
+      "64",
+      "--thermal-step",
+      "60",
+      "--quiet",
+      "--profile-output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/contextual-v1.yaml",
+      "--report-output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/contextual-policy-search.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T11:43:37.139561+00:00",
+    "log": "contextual-policy-search.attempt1.log",
+    "name": "contextual-policy-search",
+    "started_at": "2026-11-08T11:43:00.585608+00:00",
+    "wall_seconds": 36.55412675000025
+  },
+  {
+    "arguments": [
+      "images"
+    ],
+    "executable": "make",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T12:50:36.501233+00:00",
+    "log": "build-images.attempt1.log",
+    "name": "build-images",
+    "started_at": "2026-11-08T12:34:44.401683+00:00",
+    "wall_seconds": 32.983563959000094
+  },
+  {
+    "arguments": [
+      "kind_lab.py",
+      "create",
+      "balanced",
+      "--record",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/balanced-cluster.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:07:06.464550+00:00",
+    "log": "balanced-create.attempt1.log",
+    "name": "balanced-create",
+    "started_at": "2026-11-08T12:50:36.589371+00:00",
+    "wall_seconds": 56.443866750000325
+  },
+  {
+    "arguments": [
+      "load"
+    ],
+    "executable": "make",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:07:52.204205+00:00",
+    "log": "balanced-load.attempt1.log",
+    "name": "balanced-load",
+    "started_at": "2026-11-08T13:07:06.474841+00:00",
+    "wall_seconds": 45.6550762920001
+  },
+  {
+    "arguments": [
+      "apply",
+      "-k",
+      "."
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:07:52.799028+00:00",
+    "log": "balanced-apply.attempt1.log",
+    "name": "balanced-apply",
+    "started_at": "2026-11-08T13:07:52.208327+00:00",
+    "wall_seconds": 0.590831750000234
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-controller",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:07:55.284321+00:00",
+    "log": "balanced-rollout-ts-controller.attempt1.log",
+    "name": "balanced-rollout-ts-controller",
+    "started_at": "2026-11-08T13:07:52.800620+00:00",
+    "wall_seconds": 2.4838320829999248
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-scheduler",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:08:01.147706+00:00",
+    "log": "balanced-rollout-ts-scheduler.attempt1.log",
+    "name": "balanced-rollout-ts-scheduler",
+    "started_at": "2026-11-08T13:07:55.285978+00:00",
+    "wall_seconds": 5.8619641249997585
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-fileserver",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:08:01.289580+00:00",
+    "log": "balanced-rollout-ts-fileserver.attempt1.log",
+    "name": "balanced-rollout-ts-fileserver",
+    "started_at": "2026-11-08T13:08:01.150203+00:00",
+    "wall_seconds": 0.13947724999979982
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-bw-probe",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:08:01.572147+00:00",
+    "log": "balanced-rollout-ts-bw-probe.attempt1.log",
+    "name": "balanced-rollout-ts-bw-probe",
+    "started_at": "2026-11-08T13:08:01.292960+00:00",
+    "wall_seconds": 0.2788264999999228
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-thermal",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T13:08:01.740930+00:00",
+    "log": "balanced-rollout-ts-thermal.attempt1.log",
+    "name": "balanced-rollout-ts-thermal",
+    "started_at": "2026-11-08T13:08:01.580535+00:00",
+    "wall_seconds": 0.16043270899990603
+  },
+  {
+    "arguments": [
+      "run_k8s_experiment.py",
+      "--profile",
+      "balanced",
+      "--repetitions",
+      "3",
+      "--seed",
+      "2026",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/balanced.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:48:35.395007+00:00",
+    "log": "balanced-trials.attempt1.log",
+    "name": "balanced-trials",
+    "started_at": "2026-11-08T13:08:01.743005+00:00",
+    "wall_seconds": 5219.904253209
+  },
+  {
+    "arguments": [
+      "kind_twin_predict.py",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/balanced.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:48:37.462398+00:00",
+    "log": "balanced-twin.attempt1.log",
+    "name": "balanced-twin",
+    "started_at": "2026-11-08T15:48:35.397350+00:00",
+    "wall_seconds": 2.0650648749997345
+  },
+  {
+    "arguments": [
+      "analyze_kind_validation.py",
+      "--results-dir",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation",
+      "--profiles",
+      "balanced"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:48:37.814943+00:00",
+    "log": "balanced-integrity.attempt1.log",
+    "name": "balanced-integrity",
+    "started_at": "2026-11-08T15:48:37.463872+00:00",
+    "wall_seconds": 0.35110537499895145
+  },
+  {
+    "arguments": [
+      "kind_lab.py",
+      "create",
+      "homogeneous",
+      "--record",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/homogeneous-cluster.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:23.127938+00:00",
+    "log": "homogeneous-create.attempt1.log",
+    "name": "homogeneous-create",
+    "started_at": "2026-11-08T15:48:37.815727+00:00",
+    "wall_seconds": 45.31183920799958
+  },
+  {
+    "arguments": [
+      "load"
+    ],
+    "executable": "make",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:52.991746+00:00",
+    "log": "homogeneous-load.attempt1.log",
+    "name": "homogeneous-load",
+    "started_at": "2026-11-08T15:49:23.129665+00:00",
+    "wall_seconds": 29.861864332999176
+  },
+  {
+    "arguments": [
+      "apply",
+      "-k",
+      "."
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:53.583589+00:00",
+    "log": "homogeneous-apply.attempt1.log",
+    "name": "homogeneous-apply",
+    "started_at": "2026-11-08T15:49:52.992978+00:00",
+    "wall_seconds": 0.590715165999427
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-controller",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:55.413742+00:00",
+    "log": "homogeneous-rollout-ts-controller.attempt1.log",
+    "name": "homogeneous-rollout-ts-controller",
+    "started_at": "2026-11-08T15:49:53.584835+00:00",
+    "wall_seconds": 1.8291007500010892
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-scheduler",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:59.411461+00:00",
+    "log": "homogeneous-rollout-ts-scheduler.attempt1.log",
+    "name": "homogeneous-rollout-ts-scheduler",
+    "started_at": "2026-11-08T15:49:55.424710+00:00",
+    "wall_seconds": 3.9867963750002673
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-fileserver",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:59.466831+00:00",
+    "log": "homogeneous-rollout-ts-fileserver.attempt1.log",
+    "name": "homogeneous-rollout-ts-fileserver",
+    "started_at": "2026-11-08T15:49:59.412730+00:00",
+    "wall_seconds": 0.05413899999985006
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-bw-probe",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:59.510846+00:00",
+    "log": "homogeneous-rollout-ts-bw-probe.attempt1.log",
+    "name": "homogeneous-rollout-ts-bw-probe",
+    "started_at": "2026-11-08T15:49:59.467680+00:00",
+    "wall_seconds": 0.04321274999892921
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-thermal",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T15:49:59.559982+00:00",
+    "log": "homogeneous-rollout-ts-thermal.attempt1.log",
+    "name": "homogeneous-rollout-ts-thermal",
+    "started_at": "2026-11-08T15:49:59.511710+00:00",
+    "wall_seconds": 0.04832120799983386
+  },
+  {
+    "arguments": [
+      "run_k8s_experiment.py",
+      "--profile",
+      "homogeneous",
+      "--repetitions",
+      "3",
+      "--seed",
+      "2026",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/homogeneous.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:00:24.985233+00:00",
+    "log": "homogeneous-trials.attempt1.log",
+    "name": "homogeneous-trials",
+    "started_at": "2026-11-08T15:49:59.561092+00:00",
+    "wall_seconds": 4225.488463958
+  },
+  {
+    "arguments": [
+      "kind_twin_predict.py",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/homogeneous.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:00:26.392873+00:00",
+    "log": "homogeneous-twin.attempt1.log",
+    "name": "homogeneous-twin",
+    "started_at": "2026-11-08T17:00:24.987137+00:00",
+    "wall_seconds": 1.4057815830001346
+  },
+  {
+    "arguments": [
+      "analyze_kind_validation.py",
+      "--results-dir",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation",
+      "--profiles",
+      "homogeneous"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:00:26.740503+00:00",
+    "log": "homogeneous-integrity.attempt1.log",
+    "name": "homogeneous-integrity",
+    "started_at": "2026-11-08T17:00:26.393702+00:00",
+    "wall_seconds": 0.34684570799981884
+  },
+  {
+    "arguments": [
+      "kind_lab.py",
+      "create",
+      "edge",
+      "--record",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/edge-cluster.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:01:12.182378+00:00",
+    "log": "edge-create.attempt1.log",
+    "name": "edge-create",
+    "started_at": "2026-11-08T17:00:26.741830+00:00",
+    "wall_seconds": 45.4416274590003
+  },
+  {
+    "arguments": [
+      "load"
+    ],
+    "executable": "make",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:02.880994+00:00",
+    "log": "edge-load.attempt1.log",
+    "name": "edge-load",
+    "started_at": "2026-11-08T17:01:12.192411+00:00",
+    "wall_seconds": 50.68921516699993
+  },
+  {
+    "arguments": [
+      "apply",
+      "-k",
+      "."
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:03.470075+00:00",
+    "log": "edge-apply.attempt1.log",
+    "name": "edge-apply",
+    "started_at": "2026-11-08T17:02:02.882388+00:00",
+    "wall_seconds": 0.5877622089992656
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-controller",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:06.433232+00:00",
+    "log": "edge-rollout-ts-controller.attempt1.log",
+    "name": "edge-rollout-ts-controller",
+    "started_at": "2026-11-08T17:02:03.471196+00:00",
+    "wall_seconds": 2.962283666998701
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "deployment/ts-scheduler",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:11.584603+00:00",
+    "log": "edge-rollout-ts-scheduler.attempt1.log",
+    "name": "edge-rollout-ts-scheduler",
+    "started_at": "2026-11-08T17:02:06.436232+00:00",
+    "wall_seconds": 5.148531667000498
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-fileserver",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:11.645994+00:00",
+    "log": "edge-rollout-ts-fileserver.attempt1.log",
+    "name": "edge-rollout-ts-fileserver",
+    "started_at": "2026-11-08T17:02:11.586865+00:00",
+    "wall_seconds": 0.05917104199943424
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-bw-probe",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:11.701878+00:00",
+    "log": "edge-rollout-ts-bw-probe.attempt1.log",
+    "name": "edge-rollout-ts-bw-probe",
+    "started_at": "2026-11-08T17:02:11.646957+00:00",
+    "wall_seconds": 0.05496833299912396
+  },
+  {
+    "arguments": [
+      "-n",
+      "ts-system",
+      "rollout",
+      "status",
+      "daemonset/ts-thermal",
+      "--timeout=240s"
+    ],
+    "executable": "kubectl",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T17:02:11.750950+00:00",
+    "log": "edge-rollout-ts-thermal.attempt1.log",
+    "name": "edge-rollout-ts-thermal",
+    "started_at": "2026-11-08T17:02:11.703056+00:00",
+    "wall_seconds": 0.04791654200016637
+  },
+  {
+    "arguments": [
+      "run_k8s_experiment.py",
+      "--profile",
+      "edge",
+      "--repetitions",
+      "3",
+      "--seed",
+      "2026",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/edge.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:26:26.925735+00:00",
+    "log": "edge-trials.attempt1.log",
+    "name": "edge-trials",
+    "started_at": "2026-11-08T17:02:11.752711+00:00",
+    "wall_seconds": 5055.149787250002
+  },
+  {
+    "arguments": [
+      "kind_twin_predict.py",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/edge.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:26:28.939329+00:00",
+    "log": "edge-twin.attempt1.log",
+    "name": "edge-twin",
+    "started_at": "2026-11-08T18:26:26.927169+00:00",
+    "wall_seconds": 2.0121924170016428
+  },
+  {
+    "arguments": [
+      "analyze_kind_validation.py",
+      "--results-dir",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation",
+      "--profiles",
+      "edge"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:26:29.311026+00:00",
+    "log": "edge-integrity.attempt1.log",
+    "name": "edge-integrity",
+    "started_at": "2026-11-08T18:26:28.940814+00:00",
+    "wall_seconds": 0.3702465409987781
+  },
+  {
+    "arguments": [
+      "analyze_kind_validation.py",
+      "--results-dir",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation",
+      "--profiles",
+      "balanced",
+      "homogeneous",
+      "edge"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:26:30.037524+00:00",
+    "log": "kind-analysis.attempt1.log",
+    "name": "kind-analysis",
+    "started_at": "2026-11-08T18:26:29.312842+00:00",
+    "wall_seconds": 0.7247522920006304
+  },
+  {
+    "arguments": [
+      "analyze_final_evidence.py",
+      "--closed-exploratory",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-exploratory-s0-19/records.jsonl",
+      "--workload-exploratory",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-exploratory-s0-19/workload-records.jsonl",
+      "--closed-confirmatory",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-confirmatory-s200-249/records.jsonl",
+      "--workload-confirmatory",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-confirmatory-s200-249/workload-records.jsonl",
+      "--closed-holdout",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-holdout-s400-449/records.jsonl",
+      "--workload-holdout",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-holdout-s400-449/workload-records.jsonl",
+      "--closed-holdout2",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/closed-holdout2-s600-649/records.jsonl",
+      "--workload-holdout2",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/sim/workload-holdout2-s600-649/workload-records.jsonl",
+      "--output",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2/final-evidence-synthesis.json"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:35:54.103548+00:00",
+    "log": "final-evidence-synthesis.attempt1.log",
+    "name": "final-evidence-synthesis",
+    "started_at": "2026-11-08T18:32:02.256321+00:00",
+    "wall_seconds": 231.8459435420009
+  },
+  {
+    "arguments": [
+      "analyze_node2_results.py",
+      "--baseline",
+      "results",
+      "--current",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:35:59.131810+00:00",
+    "log": "node2-comparison.attempt1.log",
+    "name": "node2-comparison",
+    "started_at": "2026-11-08T18:35:54.105286+00:00",
+    "wall_seconds": 5.026544500000455
+  },
+  {
+    "arguments": [
+      "-m",
+      "pytest",
+      "-q",
+      "tests",
+      "test_simulation.py",
+      "--import-mode=importlib"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:36:03.470463+00:00",
+    "log": "tests-final.attempt1.log",
+    "name": "tests-final",
+    "started_at": "2026-11-08T18:35:59.133077+00:00",
+    "wall_seconds": 4.337432583000918
+  },
+  {
+    "arguments": [
+      "-m",
+      "pytest",
+      "-q",
+      "tests",
+      "test_simulation.py",
+      "--import-mode=importlib"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:41:32.136117+00:00",
+    "log": "tests-release.attempt1.log",
+    "name": "tests-release",
+    "started_at": "2026-11-08T18:41:27.906764+00:00",
+    "wall_seconds": 4.228195583000343
+  },
+  {
+    "arguments": [
+      "delete",
+      "cluster",
+      "--name",
+      "ts-cluster"
+    ],
+    "executable": "kind",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:41:36.238813+00:00",
+    "log": "cleanup-kind.attempt1.log",
+    "name": "cleanup-kind",
+    "started_at": "2026-11-08T18:41:32.614003+00:00",
+    "wall_seconds": 3.6240706669996143
+  },
+  {
+    "arguments": [
+      "diff",
+      "--exit-code",
+      "--",
+      "results/sim",
+      "results/kind-validation",
+      "results/mechanism-studies.json",
+      "results/legacy-weight-search.json",
+      "results/legacy-factor-ablation.json",
+      "results/legacy-factor-stress.json",
+      "results/contextual-policy-search.json"
+    ],
+    "executable": "git",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:41:36.262593+00:00",
+    "log": "verify-baselines-unchanged.attempt1.log",
+    "name": "verify-baselines-unchanged",
+    "started_at": "2026-11-08T18:41:36.240000+00:00",
+    "wall_seconds": 0.022662458999548107
+  },
+  {
+    "arguments": [
+      "analyze_node2_results.py",
+      "--baseline",
+      "results",
+      "--current",
+      "/Users/bdumi/Desktop/TaskScheduler/results/node2-m2"
+    ],
+    "executable": "/Users/bdumi/Desktop/TaskScheduler/.venv-node2/bin/python",
+    "exit_code": 0,
+    "finished_at": "2026-11-08T18:41:41.151611+00:00",
+    "log": "node2-final-documents.attempt1.log",
+    "name": "node2-final-documents",
+    "started_at": "2026-11-08T18:41:36.263584+00:00",
+    "wall_seconds": 4.887263917000382
+  }
+]

@@ -1,0 +1,27 @@
+{
+  "local_complete_equivalent": true,
+  "records": 165600,
+  "median_live_makespan_change_percent": -3.864508720432175,
+  "difference_bins": {
+    "makespan_seconds": {
+      "small (<=5%)": 10,
+      "moderate (5-15%)": 20,
+      "large (>15%)": 24
+    },
+    "mean_response_seconds": {
+      "small (<=5%)": 9,
+      "moderate (5-15%)": 28,
+      "large (>15%)": 17
+    },
+    "p95_response_seconds": {
+      "small (<=5%)": 9,
+      "moderate (5-15%)": 14,
+      "large (>15%)": 31
+    },
+    "critical_response_seconds": {
+      "small (<=5%)": 1,
+      "moderate (5-15%)": 5,
+      "large (>15%)": 21
+    }
+  }
+}

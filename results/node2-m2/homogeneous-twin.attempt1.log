@@ -1,0 +1,3 @@
+priority kube-default=32.3s legacy-v1=32.3s legacy-tuned=32.3s eft=32.3s heft=32.3s heft-ra=32.3s heft-ra-cap=32.3s adaptive-no-preempt=32.3s adaptive=39.3s
+dag heft=24.1s heft-ra=24.1s heft-ra-cap=24.1s adaptive-no-preempt=24.1s adaptive=24.1s legacy-tuned=25.7s eft=25.7s kube-default=25.7s legacy-v1=26.3s
+Wrote /Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/homogeneous-twin.json

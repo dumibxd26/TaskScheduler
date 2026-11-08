@@ -1,0 +1,11 @@
+ 1. without-resource-fit           objective=0.974794 delta_vs_tuned=-0.000516
+ 2. without-node-availability      objective=0.975064 delta_vs_tuned=-0.000245
+ 3. legacy-tuned                   objective=0.975309 delta_vs_tuned=+0.000000
+ 4. without-warm-image             objective=0.975309 delta_vs_tuned=+0.000000
+ 5. without-failure-penalty        objective=0.975309 delta_vs_tuned=+0.000000
+ 6. without-memory-pressure        objective=0.975309 delta_vs_tuned=+0.000000
+ 7. legacy-v1                      objective=1.000000 delta_vs_tuned=+0.024691
+ 8. without-load-balance           objective=1.046992 delta_vs_tuned=+0.071682
+ 9. without-data-locality          objective=1.063036 delta_vs_tuned=+0.087726
+10. without-type-affinity          objective=3.407705 delta_vs_tuned=+2.432395
+Wrote /Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-factor-ablation.json

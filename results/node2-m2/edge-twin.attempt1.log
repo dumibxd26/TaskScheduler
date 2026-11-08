@@ -1,0 +1,3 @@
+priority heft=30.8s heft-ra=30.8s heft-ra-cap=30.8s kube-default=30.8s legacy-v1=30.8s legacy-tuned=30.8s eft=30.8s adaptive-no-preempt=30.8s adaptive=50.5s
+dag heft-ra-cap=22.1s eft=25.7s heft=25.7s heft-ra=25.7s adaptive-no-preempt=25.7s adaptive=25.7s legacy-v1=25.7s legacy-tuned=25.7s kube-default=28.0s
+Wrote /Users/bdumi/Desktop/TaskScheduler/results/node2-m2/kind-validation/edge-twin.json

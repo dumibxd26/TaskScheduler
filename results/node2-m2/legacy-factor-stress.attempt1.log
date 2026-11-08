@@ -1,0 +1,5 @@
+warm_image: full=warm, without-factor=cold
+failure_penalty: full=healthy, without-factor=risky
+memory_pressure: full=safe, without-factor=pressured
+All factors change choice: True
+Wrote /Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-factor-stress.json

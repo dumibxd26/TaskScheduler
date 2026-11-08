@@ -419,18 +419,25 @@ class KubernetesExperiment:
         self.apps.patch_namespaced_deployment(
             SCHEDULER_DEPLOYMENT, SCHEDULER_NAMESPACE, patch)
         pod = self.wait_for_scheduler()
+        # The policy banner precedes _load_profiles(). For a warm trial, do
+        # not admit work until the exact saved ConfigMap has been loaded.
+        # Calibration intentionally starts with an empty ConfigMap.
+        warm_expected = bool(self.read_profile_configmap(configmap))
         deadline = time.monotonic() + 90
         log_text = ""
         while time.monotonic() < deadline:
             log_text = self.core.read_namespaced_pod_log(
                 pod.metadata.name, SCHEDULER_NAMESPACE)
-            if f"Policy: " in log_text and f"({policy})" in log_text:
+            loaded = any("Loaded" in line and f"from ConfigMap {configmap}" in line
+                         for line in log_text.splitlines())
+            if ("Policy: " in log_text and f"({policy})" in log_text
+                    and (loaded or not warm_expected)):
                 break
             time.sleep(1)
         else:
             raise RuntimeError(
-                f"scheduler did not start requested policy {policy}: {log_text}")
-        loaded = "Loaded" in log_text and configmap in log_text
+                f"scheduler did not start requested policy {policy} with "
+                f"warm_expected={warm_expected}: {log_text}")
         configuration = {
             "pod": pod.metadata.name,
             "policy": policy,

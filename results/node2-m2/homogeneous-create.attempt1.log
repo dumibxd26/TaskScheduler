@@ -1,0 +1,40 @@
+{
+  "profile": "homogeneous",
+  "docker_caps": {
+    "ts-node-equal-1": {
+      "container": "ts-cluster-worker",
+      "cpus": 1.35,
+      "cpu_shares": 2048,
+      "memory_mib": 1024
+    },
+    "ts-node-equal-2": {
+      "container": "ts-cluster-worker2",
+      "cpus": 1.35,
+      "cpu_shares": 2048,
+      "memory_mib": 1024
+    },
+    "ts-node-equal-3": {
+      "container": "ts-cluster-worker3",
+      "cpus": 1.35,
+      "cpu_shares": 2048,
+      "memory_mib": 1024
+    }
+  },
+  "speeds": {
+    "ts-node-equal-1": {
+      "cpu": 1.0,
+      "memory": 1.0,
+      "io": 1.0
+    },
+    "ts-node-equal-2": {
+      "cpu": 1.0,
+      "memory": 1.0,
+      "io": 1.0
+    },
+    "ts-node-equal-3": {
+      "cpu": 1.0,
+      "memory": 1.0,
+      "io": 1.0
+    }
+  }
+}

@@ -1,0 +1,129 @@
+# Kind validation summary
+
+Integrity: passed. same-host Kind worker containers with emulated speeds, slot capacities, and tc-netem links; descriptive, three repetitions per profile, batch, and policy.
+
+## Pooled `priority` batch (median over trials)
+
+| Policy | Trials | Makespan (s) | Mean response (s) | P95 response (s) | Critical (s) | Preemptions | Remote reads |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| heft-ra-cap | 3 | 34.39 | 19.43 | 27.38 | 13.01 | 0 | 3.0 |
+| legacy-v1 | 3 | 35.12 | 20.48 | 28.10 | 13.19 | 0 | 2.0 |
+| legacy-tuned | 3 | 35.74 | 20.80 | 28.73 | 12.90 | 0 | 2.0 |
+| heft-ra | 3 | 36.21 | 20.85 | 29.20 | 13.49 | 0 | 3.0 |
+| adaptive-no-preempt | 3 | 36.58 | 21.06 | 29.56 | 13.43 | 0 | 3.0 |
+| adaptive | 3 | 37.64 | 21.64 | 30.62 | 14.45 | 0 | 4.0 |
+| eft | 3 | 38.64 | 21.73 | 31.62 | 14.49 | 0 | 4.0 |
+| heft | 3 | 39.96 | 21.85 | 32.94 | 14.02 | 0 | 4.0 |
+| kube-default | 3 | 40.78 | 21.51 | 33.77 | 13.36 | 0 | 3.0 |
+
+## Pooled `dag` batch (median over trials)
+
+| Policy | Trials | Makespan (s) | Mean response (s) | P95 response (s) | Critical (s) | Preemptions | Remote reads |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| legacy-tuned | 3 | 35.53 | 26.24 | 35.53 | n/a | 0 | 5.0 |
+| heft | 3 | 36.23 | 27.22 | 36.23 | n/a | 0 | 3.0 |
+| legacy-v1 | 3 | 37.91 | 28.57 | 37.90 | n/a | 0 | 6.0 |
+| adaptive-no-preempt | 3 | 38.34 | 25.32 | 38.34 | n/a | 0 | 5.0 |
+| heft-ra | 3 | 39.21 | 25.93 | 39.21 | n/a | 0 | 3.0 |
+| adaptive | 3 | 39.97 | 28.64 | 39.97 | n/a | 0 | 6.0 |
+| eft | 3 | 40.14 | 28.40 | 40.14 | n/a | 0 | 6.0 |
+| kube-default | 3 | 41.56 | 29.53 | 41.56 | n/a | 0 | 5.0 |
+| heft-ra-cap | 3 | 45.12 | 27.73 | 45.12 | n/a | 0 | 3.0 |
+
+## Per-profile medians
+
+### homogeneous / dag
+
+| Policy | Makespan (s) | Mean response (s) | Twin makespan (s) | Twin mean response (s) |
+|---|---:|---:|---:|---:|
+| legacy-tuned | 35.53 | 26.24 | 25.66 | 18.79 |
+| heft | 36.23 | 27.22 | 24.12 | 18.27 |
+| legacy-v1 | 37.91 | 28.57 | 26.27 | 19.98 |
+| adaptive-no-preempt | 38.34 | 25.32 | 24.12 | 18.27 |
+| heft-ra | 39.21 | 25.93 | 24.12 | 18.27 |
+| adaptive | 39.97 | 28.64 | 24.12 | 18.27 |
+| eft | 40.14 | 28.40 | 25.67 | 19.32 |
+| kube-default | 41.56 | 29.53 | 25.69 | 19.54 |
+| heft-ra-cap | 45.12 | 27.73 | 24.12 | 18.40 |
+
+makespan_seconds: Spearman -0.02, MAPE 36.4%, live best heft, legacy-tuned, twin best adaptive, adaptive-no-preempt, heft, heft-ra, heft-ra-cap.
+
+mean_response_seconds: Spearman 0.57, MAPE 31.6%, live best adaptive-no-preempt, twin best adaptive, adaptive-no-preempt, heft, heft-ra, heft-ra-cap.
+
+### homogeneous / priority
+
+| Policy | Makespan (s) | Mean response (s) | Twin makespan (s) | Twin mean response (s) |
+|---|---:|---:|---:|---:|
+| heft-ra-cap | 34.39 | 19.43 | 32.34 | 16.39 |
+| legacy-v1 | 35.12 | 20.48 | 32.34 | 16.33 |
+| legacy-tuned | 35.74 | 20.80 | 32.34 | 16.33 |
+| heft-ra | 36.21 | 20.85 | 32.34 | 16.44 |
+| adaptive-no-preempt | 36.58 | 21.06 | 32.34 | 16.43 |
+| adaptive | 37.64 | 21.64 | 39.34 | 18.54 |
+| eft | 38.64 | 21.73 | 32.34 | 16.43 |
+| heft | 39.96 | 21.85 | 32.34 | 16.44 |
+| kube-default | 40.78 | 21.51 | 32.34 | 16.37 |
+
+makespan_seconds: Spearman 0.14, MAPE 11.8%, live best heft-ra-cap, twin best adaptive-no-preempt, eft, heft, heft-ra, heft-ra-cap, kube-default, legacy-tuned, legacy-v1.
+
+mean_response_seconds: Spearman 0.62, MAPE 20.9%, live best heft-ra-cap, twin best adaptive-no-preempt, eft, heft, heft-ra, heft-ra-cap, kube-default, legacy-tuned, legacy-v1.
+
+## Twin agreement (original twin)
+
+| Profile | Batch | Metric | Spearman | MAPE | Mean bias | Live best | Twin best |
+|---|---|---|---:|---:|---:|---|---|
+| homogeneous | dag | makespan_seconds | -0.02 | 36.4% | -36.4% | heft, legacy-tuned | adaptive, adaptive-no-preempt, heft, heft-ra, heft-ra-cap |
+| homogeneous | dag | mean_response_seconds | 0.57 | 31.6% | -31.6% | adaptive-no-preempt | adaptive, adaptive-no-preempt, heft, heft-ra, heft-ra-cap |
+| homogeneous | priority | makespan_seconds | 0.14 | 11.8% | -10.8% | heft-ra-cap | adaptive-no-preempt, eft, heft, heft-ra, heft-ra-cap, kube-default, legacy-tuned, legacy-v1 |
+| homogeneous | priority | mean_response_seconds | 0.62 | 20.9% | -20.9% | heft-ra-cap | adaptive-no-preempt, eft, heft, heft-ra, heft-ra-cap, kube-default, legacy-tuned, legacy-v1 |
+
+## Paired contrasts (ratio policy / baseline, matched trials)
+
+| Batch | Policy vs baseline | Metric | Pairs | Mean ratio | 95% bootstrap CI | Wins / losses |
+|---|---|---|---:|---:|---|---:|
+| dag | heft vs kube-default | makespan_seconds | 3 | 0.961 | 0.807-1.076 | 1 / 1 |
+| dag | heft vs kube-default | mean_response_seconds | 3 | 0.901 | 0.884-0.922 | 3 / 0 |
+| dag | heft vs kube-default | p95_response_seconds | 3 | 0.960 | 0.807-1.076 | 1 / 1 |
+| dag | heft-ra vs heft | makespan_seconds | 3 | 0.972 | 0.807-1.165 | 2 / 1 |
+| dag | heft-ra vs heft | mean_response_seconds | 3 | 0.944 | 0.750-1.127 | 2 / 1 |
+| dag | heft-ra vs heft | p95_response_seconds | 3 | 0.972 | 0.807-1.165 | 2 / 1 |
+| dag | heft-ra-cap vs heft | makespan_seconds | 3 | 1.179 | 1.094-1.338 | 0 / 3 |
+| dag | heft-ra-cap vs heft | mean_response_seconds | 3 | 1.040 | 0.968-1.130 | 1 / 2 |
+| dag | heft-ra-cap vs heft | p95_response_seconds | 3 | 1.179 | 1.095-1.338 | 0 / 3 |
+| dag | heft-ra-cap vs heft-ra | makespan_seconds | 3 | 1.256 | 0.939-1.658 | 1 / 2 |
+| dag | heft-ra-cap vs heft-ra | mean_response_seconds | 3 | 1.121 | 1.002-1.290 | 0 / 2 |
+| dag | heft-ra-cap vs heft-ra | p95_response_seconds | 3 | 1.256 | 0.939-1.659 | 1 / 2 |
+| dag | heft vs eft | makespan_seconds | 3 | 0.931 | 0.846-1.034 | 2 / 1 |
+| dag | heft vs eft | mean_response_seconds | 3 | 0.923 | 0.766-1.046 | 2 / 1 |
+| dag | heft vs eft | p95_response_seconds | 3 | 0.931 | 0.846-1.034 | 2 / 1 |
+| dag | legacy-tuned vs legacy-v1 | makespan_seconds | 3 | 0.912 | 0.866-0.937 | 3 / 0 |
+| dag | legacy-tuned vs legacy-v1 | mean_response_seconds | 3 | 0.919 | 0.903-0.947 | 3 / 0 |
+| dag | legacy-tuned vs legacy-v1 | p95_response_seconds | 3 | 0.912 | 0.866-0.937 | 3 / 0 |
+| dag | adaptive vs heft | makespan_seconds | 3 | 1.063 | 0.980-1.105 | 1 / 2 |
+| dag | adaptive vs heft | mean_response_seconds | 3 | 1.060 | 1.000-1.124 | 0 / 2 |
+| dag | adaptive vs heft | p95_response_seconds | 3 | 1.063 | 0.980-1.105 | 1 / 2 |
+| priority | adaptive vs adaptive-no-preempt | makespan_seconds | 3 | 1.018 | 0.965-1.057 | 1 / 2 |
+| priority | adaptive vs adaptive-no-preempt | mean_response_seconds | 3 | 1.019 | 0.988-1.067 | 1 / 1 |
+| priority | adaptive vs adaptive-no-preempt | p95_response_seconds | 3 | 1.022 | 0.957-1.071 | 1 / 2 |
+| priority | adaptive vs adaptive-no-preempt | critical_response_seconds | 3 | 1.068 | 1.013-1.147 | 0 / 3 |
+| priority | heft vs kube-default | makespan_seconds | 3 | 1.049 | 0.961-1.220 | 2 / 1 |
+| priority | heft vs kube-default | mean_response_seconds | 3 | 1.029 | 0.936-1.134 | 1 / 2 |
+| priority | heft vs kube-default | p95_response_seconds | 3 | 1.062 | 0.953-1.274 | 2 / 1 |
+| priority | heft vs kube-default | critical_response_seconds | 3 | 1.046 | 0.967-1.146 | 1 / 2 |
+| priority | heft-ra vs heft | makespan_seconds | 3 | 0.885 | 0.823-0.926 | 3 / 0 |
+| priority | heft-ra vs heft | mean_response_seconds | 3 | 0.960 | 0.912-1.014 | 2 / 1 |
+| priority | heft-ra vs heft | p95_response_seconds | 3 | 0.862 | 0.789-0.910 | 3 / 0 |
+| priority | heft-ra vs heft | critical_response_seconds | 3 | 1.004 | 0.945-1.108 | 2 / 1 |
+| priority | heft-ra-cap vs heft | makespan_seconds | 3 | 0.871 | 0.799-0.961 | 3 / 0 |
+| priority | heft-ra-cap vs heft | mean_response_seconds | 3 | 0.928 | 0.873-0.995 | 2 / 0 |
+| priority | heft-ra-cap vs heft | p95_response_seconds | 3 | 0.844 | 0.760-0.953 | 3 / 0 |
+| priority | heft-ra-cap vs heft | critical_response_seconds | 3 | 0.983 | 0.886-1.057 | 1 / 1 |
+| priority | heft-ra-cap vs heft-ra | makespan_seconds | 3 | 0.983 | 0.940-1.038 | 2 / 1 |
+| priority | heft-ra-cap vs heft-ra | mean_response_seconds | 3 | 0.968 | 0.905-1.043 | 2 / 1 |
+| priority | heft-ra-cap vs heft-ra | p95_response_seconds | 3 | 0.979 | 0.925-1.048 | 2 / 1 |
+| priority | heft-ra-cap vs heft-ra | critical_response_seconds | 3 | 0.984 | 0.908-1.119 | 2 / 1 |
+| priority | legacy-tuned vs legacy-v1 | makespan_seconds | 3 | 1.010 | 0.997-1.027 | 0 / 1 |
+| priority | legacy-tuned vs legacy-v1 | mean_response_seconds | 3 | 0.991 | 0.952-1.024 | 1 / 1 |
+| priority | legacy-tuned vs legacy-v1 | p95_response_seconds | 3 | 1.012 | 0.997-1.034 | 0 / 1 |
+| priority | legacy-tuned vs legacy-v1 | critical_response_seconds | 3 | 0.976 | 0.924-1.067 | 2 / 1 |
+

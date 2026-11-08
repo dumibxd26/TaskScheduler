@@ -1,0 +1,3 @@
+Selected weights: {"data_locality": 11.257918606183544, "failure_penalty": -19.80133811150127, "load_balance": 6.916622266503629, "memory_pressure": -7.160431217705109, "node_availability": 6.140552511166027, "resource_fit": 18.264722337156538, "type_affinity": 23.662419002810662, "warm_image": 31.795995946973218}
+Warm holdout objective: 0.975869
+Report: /Users/bdumi/Desktop/TaskScheduler/results/node2-m2/legacy-weight-search.json

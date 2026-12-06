@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -170,7 +171,47 @@ def kubernetes(ledger: Ledger, profiles: list[str]) -> None:
                "--results-dir", str(directory), "--profiles", *profiles])
 
 
-def analysis(ledger: Ledger) -> None:
+def resume_kubernetes(ledger: Ledger, profiles: list[str]) -> None:
+    directory = ledger.output / "kind-validation"
+    directory.mkdir(exist_ok=True)
+    for profile in profiles:
+        output = directory / f"{profile}.json"
+        recovering = output.exists()
+        prefix = f"{profile}-recovery" if recovering else profile
+        if recovering:
+            document = json.loads(output.read_text(encoding="utf-8"))
+            if document.get("completed_at") and not document.get("error"):
+                print(f"Already complete: {profile}", flush=True)
+                continue
+            if not document.get("calibration", {}).get("profiles_json"):
+                raise RuntimeError(f"{profile} has no saved calibration; cannot resume")
+            original_cluster = directory / f"{profile}-cluster.json"
+            archived_cluster = directory / f"{profile}-cluster-before-interruption.json"
+            if not archived_cluster.exists():
+                shutil.copy2(original_cluster, archived_cluster)
+        ledger.run(f"{prefix}-create", [sys.executable, "kind_lab.py", "create", profile,
+                   "--record", str(directory / f"{profile}-cluster.json")])
+        ledger.run(f"{prefix}-load", ["make", "load"])
+        ledger.run(f"{prefix}-apply", ["kubectl", "apply", "-k", "."])
+        for kind, names in (("deployment", ("ts-controller", "ts-scheduler")),
+                            ("daemonset", ("ts-fileserver", "ts-bw-probe", "ts-thermal"))):
+            for name in names:
+                ledger.run(f"{prefix}-rollout-{name}", ["kubectl", "-n", "ts-system", "rollout",
+                           "status", f"{kind}/{name}", "--timeout=240s"])
+        trial_arguments = [sys.executable, "run_k8s_experiment.py", "--profile", profile,
+                           "--repetitions", "3", "--seed", "2026", "--output", str(output)]
+        if recovering:
+            trial_arguments.append("--resume")
+        ledger.run(f"{prefix}-trials", trial_arguments, None if recovering else output)
+        ledger.run(f"{prefix}-twin", [sys.executable, "kind_twin_predict.py", str(output)],
+                   directory / f"{profile}-twin.json")
+        ledger.run(f"{prefix}-integrity", [sys.executable, "analyze_kind_validation.py",
+                   "--results-dir", str(directory), "--profiles", profile])
+    ledger.run("kind-analysis-after-resume", [sys.executable, "analyze_kind_validation.py",
+               "--results-dir", str(directory), "--profiles", *profiles])
+
+
+def analysis(ledger: Ledger, previous: Path | None = None) -> None:
     arguments = [sys.executable, "analyze_final_evidence.py"]
     for phase, _, _ in PHASES:
         short = phase.split("-s")[0]
@@ -180,16 +221,21 @@ def analysis(ledger: Ledger) -> None:
     ledger.run("final-evidence-synthesis", [*arguments, "--output", str(synthesis)], synthesis)
     ledger.run("node2-comparison", [sys.executable, "analyze_node2_results.py", "--baseline", "results",
                "--current", str(ledger.output)])
+    if previous is not None:
+        repeat = [sys.executable, "analyze_node2_repeat.py", "--previous", str(previous),
+                  "--current", str(ledger.output)]
+        ledger.run("take-repeat-comparison", repeat,
+                   ledger.output / "take-repeat-comparison.json")
     ledger.run("tests-final", [sys.executable, "-m", "pytest", "-q", "tests", "test_simulation.py",
                               "--import-mode=importlib"])
     provenance = {}
-    for name in ("run_node2_benchmarks.py", "analyze_node2_results.py", "run_k8s_experiment.py",
-                 "tests/test_node2_benchmarks.py"):
+    for name in ("run_node2_benchmarks.py", "analyze_node2_results.py", "analyze_node2_repeat.py",
+                 "run_k8s_experiment.py", "tests/test_node2_benchmarks.py"):
         provenance[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     write_json(ledger.output / "node2-source-sha256.json", provenance)
 
 
-def finalize(ledger: Ledger) -> None:
+def finalize(ledger: Ledger, previous: Path | None = None) -> None:
     if not any(row["name"].endswith("-create") and row["exit_code"] == 0 for row in ledger.rows):
         raise RuntimeError("No run-owned cluster creation is recorded; refusing cleanup")
     ledger.run("tests-release", [sys.executable, "-m", "pytest", "-q", "tests", "test_simulation.py",
@@ -211,7 +257,7 @@ def finalize(ledger: Ledger) -> None:
         observation["sleep_wake_events"] = [
             {"timestamp": match.group(1), "event": match.group(2)}
             for line in power_log.splitlines()
-            if (match := re.match(r"(2026-11-08 \d\d:\d\d:\d\d \+\d{4}) (Sleep|Wake|DarkWake)\s", line))]
+            if (match := re.match(r"(\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d \+\d{4}) (Sleep|Wake|DarkWake)\s", line))]
         storage = capture(["system_profiler", "SPNVMeDataType"])
         observation["storage"] = [line.strip() for line in storage.splitlines()
                                   if any(key in line for key in ("Capacity:", "Model:", "TRIM Support:"))]
@@ -225,10 +271,13 @@ def finalize(ledger: Ledger) -> None:
                 "legacy-factor-stress", "contextual-policy-search")]])
     ledger.run("node2-final-documents", [sys.executable, "analyze_node2_results.py", "--baseline", "results",
                "--current", str(ledger.output)])
+    if previous is not None:
+        ledger.run("take-repeat-final-documents", [sys.executable, "analyze_node2_repeat.py",
+                   "--previous", str(previous), "--current", str(ledger.output)])
     write_json(ledger.output / "node2-source-sha256.json", {
         name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-        for name in ("run_node2_benchmarks.py", "analyze_node2_results.py", "run_k8s_experiment.py",
-                     "tests/test_node2_benchmarks.py")})
+        for name in ("run_node2_benchmarks.py", "analyze_node2_results.py", "analyze_node2_repeat.py",
+                     "run_k8s_experiment.py", "tests/test_node2_benchmarks.py")})
     write_json(ledger.output / "artifact-sha256.json", {
         str(path.relative_to(ledger.output)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(ledger.output.rglob("*")) if path.is_file()
@@ -237,14 +286,20 @@ def finalize(ledger: Ledger) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("inventory", "tests", "local", "kubernetes", "analysis", "finalize"))
+    parser.add_argument("stage", choices=("inventory", "tests", "local", "kubernetes",
+                                           "resume-kubernetes", "analysis", "finalize"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profiles", nargs="+", choices=("balanced", "homogeneous", "edge"),
                         default=["balanced", "homogeneous", "edge"])
+    parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
     output = args.output.resolve()
-    if output == ROOT / "results" or output == ROOT / "results/ryzen-HS":
+    previous = args.previous.resolve() if args.previous else None
+    protected = {ROOT / "results", ROOT / "results/ryzen-HS", ROOT / "results/node2-m2"}
+    if output in protected and output != ROOT / "results/node2-m2-take2":
         parser.error("A separate result directory is required")
+    if previous is not None and previous == output:
+        parser.error("--previous and --output must differ")
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / f"environment-{args.stage}.json", snapshot())
     if not (output / "hardware.json").exists():
@@ -257,10 +312,12 @@ def main() -> int:
         local(ledger)
     elif args.stage == "kubernetes":
         kubernetes(ledger, args.profiles)
+    elif args.stage == "resume-kubernetes":
+        resume_kubernetes(ledger, args.profiles)
     elif args.stage == "analysis":
-        analysis(ledger)
+        analysis(ledger, previous)
     elif args.stage == "finalize":
-        finalize(ledger)
+        finalize(ledger, previous)
     write_json(output / f"environment-{args.stage}-after.json", snapshot())
     print(f"Completed {args.stage}: {output}", flush=True)
     return 0

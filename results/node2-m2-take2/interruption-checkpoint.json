@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "event": "host_shutdown_during_balanced_live_matrix",
+  "profile": "balanced",
+  "detected_after_reboot_utc": "2026-12-06T11:06:43.456217584Z",
+  "run_started_at": "2026-12-06T00:26:21.113727Z",
+  "completed_trials": 11,
+  "last_trial": {
+    "trial_id": "t011",
+    "repetition": 1,
+    "batch": "priority",
+    "policy": "adaptive",
+    "finished_at": "2026-12-06T00:47:35.952103Z"
+  },
+  "next_trial": {
+    "trial_id": "t012",
+    "repetition": 1,
+    "batch": "dag",
+    "policy": "eft"
+  },
+  "partial_file_sha256": "f1ff13d864b3fce6174d12b599ad951cce2082280e5150175c54e6c97ee9dd60",
+  "completed_trials_canonical_sha256": "f57c5f73648123072b6afbb77a794afe2a82b9375cb29bddd715f24dfca39942",
+  "calibration_canonical_sha256": "b21986e08dab4306672705f5390ffd3ea2d6f5a1335670254316c5eb31e3efd3",
+  "cluster_recovery": "The surviving Kind API server could not recover; etcd logged repeated request timeouts and kube-apiserver repeatedly returned EOF. Recreate only the identical balanced cluster and resume the saved schedule/calibration at t012.",
+  "preservation_rule": "t001-t011 and calibration must remain unchanged; only append t012-t054 and resume_history."
+}

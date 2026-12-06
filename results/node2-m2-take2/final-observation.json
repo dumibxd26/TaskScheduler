@@ -1,0 +1,206 @@
+{
+  "clusters": [],
+  "recorded_at": "2026-12-06T15:05:20.664232+00:00",
+  "sleep_wake_events": [
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-01 16:03:50 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-01 16:03:52 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-01 16:19:04 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-01 16:48:54 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-02 14:57:19 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-02 14:57:20 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-02 14:58:36 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-02 16:07:41 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-02 16:07:42 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-02 16:10:36 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 22:30:09 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 22:30:11 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-05 22:45:39 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 22:46:24 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 22:46:25 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-05 23:02:17 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 23:03:02 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 23:03:04 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-05 23:19:58 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 23:20:43 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 23:20:45 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-05 23:37:17 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 23:38:03 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 23:38:04 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-05 23:53:42 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-05 23:54:44 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-05 23:54:45 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 00:10:12 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 00:11:38 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 00:11:40 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 00:26:04 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 00:26:49 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 00:26:51 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 00:43:25 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 00:44:11 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 00:44:12 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 01:00:45 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 01:01:47 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 01:01:48 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 01:18:18 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 01:19:03 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 01:19:05 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 01:27:04 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 01:27:50 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 01:27:51 +0200"
+    },
+    {
+      "event": "DarkWake",
+      "timestamp": "2026-12-06 01:43:27 +0200"
+    },
+    {
+      "event": "Sleep",
+      "timestamp": "2026-12-06 01:44:13 +0200"
+    },
+    {
+      "event": "Wake",
+      "timestamp": "2026-12-06 01:44:14 +0200"
+    }
+  ],
+  "storage": [
+    "Capacity: 251 GB (251.000.193.024 bytes)",
+    "TRIM Support: Yes",
+    "Model: APPLE SSD AP0256Z",
+    "Capacity: 524,3 MB (524.288.000 bytes)",
+    "Capacity: 245,11 GB (245.107.195.904 bytes)",
+    "Capacity: 5,37 GB (5.368.664.064 bytes)"
+  ]
+}

@@ -52,6 +52,23 @@ def test_report_clock_elapsed_uses_utc_not_perf_counter():
                     "wall_seconds": 30}) == 600
 
 
+def test_repeat_analyzer_rejects_same_directory(tmp_path, capsys):
+    from analyze_node2_repeat import main
+    import sys
+
+    monkeypatch_argv = ["analyze_node2_repeat.py", "--previous", str(tmp_path),
+                        "--current", str(tmp_path)]
+    original = sys.argv
+    try:
+        sys.argv = monkeypatch_argv
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+        assert "must differ" in capsys.readouterr().err
+    finally:
+        sys.argv = original
+
+
 def test_numeric_caps_ignore_container_names_but_not_limits():
     left = {"docker_caps": {"worker": {"container": "old", "cpus": 1.35, "memory_mib": 1024}}}
     right = {"docker_caps": {"worker": {"container": "new", "cpus": 1.35, "memory_mib": 1024}}}

@@ -669,6 +669,44 @@ def calibrate(experiment, templates, run_id, seed, workers):
     }
 
 
+def load_resume_document(path: str, *, profile: str, seed: int, repetitions: int,
+                         policies: list[str], batches: list[str]) -> tuple[dict, list[tuple], int]:
+    output = Path(path)
+    if not output.exists():
+        raise ValueError(f"resume output does not exist: {output}")
+    document = json.loads(output.read_text(encoding="utf-8"))
+    expected = {
+        "schema_version": 2, "experiment": EXPERIMENT_NAME, "profile": profile,
+        "seed": seed, "repetitions": repetitions,
+        "policies": policies, "batches": batches,
+    }
+    for key, value in expected.items():
+        if document.get(key) != value:
+            raise ValueError(f"resume {key} is {document.get(key)!r}, expected {value!r}")
+    if document.get("completed_at") and not document.get("error"):
+        raise ValueError("resume output is already complete")
+    if not document.get("calibration", {}).get("profiles_json"):
+        raise ValueError("resume output has no saved warm calibration")
+    schedule = [tuple(row) for row in document.get("schedule", [])]
+    expected_schedule = trial_schedule(batches, policies, repetitions, seed)
+    if schedule != expected_schedule:
+        raise ValueError("resume schedule differs from the seeded protocol")
+    trials = document.get("trials", [])
+    if len(trials) > len(schedule):
+        raise ValueError("resume output has more trials than the saved schedule")
+    for index, trial in enumerate(trials, start=1):
+        repetition, batch, policy = schedule[index - 1]
+        if trial.get("trial_id") != f"t{index:03d}" or (
+                trial.get("repetition"), trial.get("batch"), trial.get("policy")) != (
+                    repetition, batch, policy):
+            raise ValueError(f"resume trial {index} does not match the saved schedule")
+        if not trial.get("finished_at") or not trial.get("scheduler", {}).get("warm_profile_loaded"):
+            raise ValueError(f"resume trial {index} is incomplete or lacks a confirmed warm profile")
+        if any(workflow.get("state") != "FINISHED" for workflow in trial.get("workflows", [])):
+            raise ValueError(f"resume trial {index} contains an unfinished workflow")
+    return document, schedule, len(trials)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True,
@@ -683,6 +721,8 @@ def main():
     parser.add_argument("--templates", default="experiments/k8s/tasktemplates.yaml")
     parser.add_argument("--batch-file", default="experiments/k8s/batches.yaml")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--resume", action="store_true",
+                        help="continue a partial output from its saved calibration and trials")
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
@@ -696,36 +736,62 @@ def main():
     templates = experiment.apply_tasktemplates(args.templates)
     experiment.clean_experiment_objects()
     experiment.refresh_bandwidth()
-    schedule = trial_schedule(args.batches, args.policies, args.repetitions, args.seed)
-    document = {
-        "schema_version": 2,
-        "experiment": EXPERIMENT_NAME,
-        "profile": args.profile,
-        "run_id": run_id,
-        "seed": args.seed,
-        "repetitions": args.repetitions,
-        "policies": args.policies,
-        "batches": args.batches,
-        "batch_definitions": {name: batches["batches"][name] for name in args.batches},
-        "priority_delay_seconds": batches.get("priority_delay_s", 0),
-        "templates": templates,
-        "schedule": [list(item) for item in schedule],
-        "started_at": utc_now(),
-        "completed_at": None,
-        "cluster": experiment.cluster_metadata(),
-        "calibration": None,
-        "trials": [],
-    }
-    write_results(args.output, document)
+    if args.resume:
+        document, schedule, start_index = load_resume_document(
+            args.output, profile=args.profile, seed=args.seed,
+            repetitions=args.repetitions, policies=args.policies, batches=args.batches)
+        if templates != document["templates"]:
+            raise ValueError("resume task templates differ from the saved protocol")
+        expected_definitions = {name: batches["batches"][name] for name in args.batches}
+        if expected_definitions != document.get("batch_definitions"):
+            raise ValueError("resume batch definitions differ from the saved protocol")
+        if float(batches.get("priority_delay_s", 0)) != float(
+                document.get("priority_delay_seconds", 0)):
+            raise ValueError("resume priority delay differs from the saved protocol")
+        run_id = document["run_id"]
+        history = document.setdefault("resume_history", [])
+        history.append({
+            "resumed_at": utc_now(), "completed_trials_before_resume": start_index,
+            "reason": "operator requested resume",
+        })
+        document["error"] = None
+        document["completed_at"] = None
+        write_results(args.output, document)
+        print(f"Resuming {args.profile} after {start_index}/{len(schedule)} trials", flush=True)
+    else:
+        schedule = trial_schedule(args.batches, args.policies, args.repetitions, args.seed)
+        start_index = 0
+        document = {
+            "schema_version": 2,
+            "experiment": EXPERIMENT_NAME,
+            "profile": args.profile,
+            "run_id": run_id,
+            "seed": args.seed,
+            "repetitions": args.repetitions,
+            "policies": args.policies,
+            "batches": args.batches,
+            "batch_definitions": {name: batches["batches"][name] for name in args.batches},
+            "priority_delay_seconds": batches.get("priority_delay_s", 0),
+            "templates": templates,
+            "schedule": [list(item) for item in schedule],
+            "started_at": utc_now(),
+            "completed_at": None,
+            "cluster": experiment.cluster_metadata(),
+            "calibration": None,
+            "trials": [],
+        }
+        write_results(args.output, document)
 
     try:
-        workers = len(experiment.worker_nodes())
-        document["calibration"] = calibrate(
-            experiment, templates, run_id, args.seed, workers)
-        write_results(args.output, document)
+        if not args.resume:
+            workers = len(experiment.worker_nodes())
+            document["calibration"] = calibrate(
+                experiment, templates, run_id, args.seed, workers)
+            write_results(args.output, document)
         warm_profiles = document["calibration"]["profiles_json"]
         experiment.clean_experiment_objects()
-        for index, (repetition, batch, policy) in enumerate(schedule, start=1):
+        for index, (repetition, batch, policy) in enumerate(
+                schedule[start_index:], start=start_index + 1):
             trial_id = f"t{index:03d}"
             configmap = f"ts-profiles-{run_id}-{trial_id}"
             experiment.write_profile_configmap(configmap, warm_profiles)
@@ -758,7 +824,7 @@ def main():
         write_results(args.output, document)
     except Exception as exc:
         document["error"] = f"{type(exc).__name__}: {exc}"
-        document["completed_at"] = utc_now()
+        document["completed_at"] = None if args.resume else utc_now()
         write_results(args.output, document)
         raise
     print(f"Wrote {args.output}")

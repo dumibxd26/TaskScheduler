@@ -1,4 +1,5 @@
 from collections import Counter
+import json
 
 import pytest
 from kubernetes.client.rest import ApiException
@@ -9,11 +10,57 @@ from run_k8s_experiment import (
     batch_bodies,
     calibration_bodies,
     load_batches,
+    load_resume_document,
     parse_scheduler_events,
     task_metrics,
     trial_schedule,
     trial_summary,
 )
+
+
+def resume_document(path, schedule):
+    repetition, batch, policy = schedule[0]
+    path.write_text(json.dumps({
+        "schema_version": 2,
+        "experiment": "kind-validation",
+        "profile": "balanced",
+        "seed": 2026,
+        "repetitions": 3,
+        "policies": list(SUPPORTED_POLICIES),
+        "batches": ["priority", "dag"],
+        "schedule": [list(row) for row in schedule],
+        "calibration": {"profiles_json": '{"profiles": {}}'},
+        "trials": [{
+            "trial_id": "t001", "repetition": repetition, "batch": batch, "policy": policy,
+            "finished_at": "2026-12-06T00:00:00Z",
+            "scheduler": {"warm_profile_loaded": True},
+            "workflows": [{"state": "FINISHED"}],
+        }],
+        "completed_at": None,
+    }))
+    return path
+
+
+def test_resume_document_preserves_exact_completed_prefix(tmp_path):
+    schedule = trial_schedule(["priority", "dag"], list(SUPPORTED_POLICIES), 3, 2026)
+    path = resume_document(tmp_path / "balanced.json", schedule)
+    document, saved_schedule, completed = load_resume_document(
+        str(path), profile="balanced", seed=2026, repetitions=3,
+        policies=list(SUPPORTED_POLICIES), batches=["priority", "dag"])
+    assert completed == 1
+    assert document["trials"][0]["trial_id"] == "t001"
+    assert saved_schedule == schedule
+
+
+def test_resume_document_rejects_protocol_drift(tmp_path):
+    schedule = trial_schedule(["priority", "dag"], list(SUPPORTED_POLICIES), 3, 2026)
+    path = resume_document(tmp_path / "balanced.json", schedule)
+    document = json.loads(path.read_text())
+    document["schedule"][0][2] = "fcfs"
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="schedule differs"):
+        load_resume_document(str(path), profile="balanced", seed=2026, repetitions=3,
+                             policies=list(SUPPORTED_POLICIES), batches=["priority", "dag"])
 
 
 def test_trial_schedule_runs_each_pair_once_per_repetition_reproducibly():

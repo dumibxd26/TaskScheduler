@@ -97,7 +97,9 @@ def analyze(baseline: Path, current: Path) -> dict:
                     "old_best": [row["policy"] for row in rows if row["old_median"] <= old_min * 1.02],
                     "new_best": [row["policy"] for row in rows if row["new_median"] <= new_min * 1.02],
                 })
-                reference = next(row for row in rows if row["policy"] == "kube-default")
+                reference = next((row for row in rows if row["policy"] == "kube-default"), None)
+                if reference is None:
+                    raise ValueError(f"{profile}/{batch}/{metric}: kube-default result is missing")
                 for row in rows:
                     old_gain = 100 * (1 - row["old_median"] / reference["old_median"])
                     new_gain = 100 * (1 - row["new_median"] / reference["new_median"])
@@ -139,6 +141,11 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
     local_seconds = sum(row["wall_seconds"] for row in local_commands)
     live_commands = [row for row in commands if row["name"].endswith("-trials")]
     live_seconds = sum(row["wall_seconds"] for row in live_commands)
+    resume_histories = {}
+    for profile in PROFILES:
+        live_path = current / "kind-validation" / f"{profile}.json"
+        if live_path.exists():
+            resume_histories[profile] = load_json(live_path).get("resume_history", [])
     live_summary = load_json(current / "kind-validation/summary.json")
     old_summary = load_json(baseline / "kind-validation/summary.json")
     total = sum(row["new_records"] for row in report["matrices"].values())
@@ -148,11 +155,26 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
     balanced_rank = next(row for row in report["rank_agreement"] if row["profile"] == "balanced"
                          and row["batch"] == "dag" and row["metric"] == "makespan_seconds")
     maximum_local_delta = max(row["max_absolute_numeric_difference"] for row in report["matrices"].values())
+    twin_old_balanced = old_summary["twin_agreement"]["balanced"]["dag"]["makespan_seconds"]
+    twin_new_balanced = live_summary["twin_agreement"]["balanced"]["dag"]["makespan_seconds"]
+    twin_old_edge = old_summary["twin_agreement"]["edge"]["dag"]["makespan_seconds"]
+    twin_new_edge = live_summary["twin_agreement"]["edge"]["dag"]["makespan_seconds"]
+    balanced_preemption = {
+        row["host"]: row for row in report["preemption_tradeoffs"] if row["profile"] == "balanced"}
+    edge_preemption = {
+        row["host"]: row for row in report["preemption_tradeoffs"] if row["profile"] == "edge"}
+    after_kubernetes = current / "environment-kubernetes-after.json"
+    if not after_kubernetes.exists():
+        after_kubernetes = current / "environment-resume-kubernetes-after.json"
+    end_swap = (load_json(after_kubernetes)["swap"]
+                if after_kubernetes.exists() else "not yet recorded")
     report["timing"] = {"local_suite_seconds": local_seconds, "live_harness_seconds": live_seconds,
                         "live_harness_utc_seconds": sum(elapsed(row) for row in live_commands),
                         "local_records": total, "exact_records": exact}
     report["median_policy_cell_makespan_delta_percent"] = delta
     (current / "comparison.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    branch = hardware["branch"]
+    run_date = commands[0]["started_at"].split("T", 1)[0]
     specs = table(["Property", "Original i5 computer (retained docs)", "Node2 (measured)"], [
         ["CPU", "Intel Core i5-8300H, x86-64", "Apple M2, native arm64"],
         ["Cores / execution threads", "4 cores / 8 threads", "8 cores / 8 threads (4 performance + 4 efficiency)"],
@@ -167,7 +189,7 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
         ["Linux / cgroups", "Exact WSL2 kernel not retained", "7.0.14-linuxkit / cgroup v2 / overlayfs"],
         ["Power", "Not retained", "AC-powered desktop, low-power mode off"],
     ])
-    runs = ["# Node2 Mac mini M2 — execution record", "", "Branch: **Node2Experimenting**. Date: **2026-11-08** (timestamps below are UTC).", "",
+    runs = ["# Node2 Mac mini M2 — execution record", "", f"Branch: **{branch}**. Date: **{run_date}** (timestamps below are UTC).", "",
             f"Source commit before this work: {hardware['source_commit']}. Baselines were not overwritten.", "",
             "## Computer and runtime specifications", "", *specs,
             "## Completed scope", "",
@@ -188,22 +210,36 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
             "Exploratory seeds 0–19 use uncertainty floor 0; confirmatory 200–249, holdout 400–449, and holdout2 600–649 use floor 0.1. "
             "The supplementary searches preserve 256 weight candidates/25 finalists, 64 contextual candidates, and a 60 s contextual thermal step.", "",
             "## Kubernetes execution ledger", "",
-            *table(["Profile", "Command start UTC", "Command finish UTC", "perf_counter seconds", "UTC elapsed seconds", "Trials", "Integrity"], [
+            *table(["Profile / command", "Command start UTC", "Command finish UTC", "perf_counter seconds", "UTC elapsed seconds", "Integrity"], [
                 [row["name"].removesuffix("-trials"), row["started_at"], row["finished_at"],
-                 fmt(row["wall_seconds"]), fmt(elapsed(row)), 54, "passed"] for row in live_commands]),
+                 fmt(row["wall_seconds"]), fmt(elapsed(row)), "passed"] for row in live_commands]),
+            "Each result document contains exactly 54 trials even when the command ledger shows an interrupted and resumed phase. "
+            "A recovery command appends only the trials not already persisted; preserved trials are not rerun.", "",
+            *(["### Interrupted-profile recovery", ""] + [
+                f"- **{profile}**: " + "; ".join(
+                    f"resumed {event['resumed_at']} after {event['completed_trials_before_resume']} trials"
+                    for event in events)
+                for profile, events in resume_histories.items() if events] + [
+                "The reboot and failed Kind control-plane recovery are documented in "
+                "[interruption-checkpoint.json](interruption-checkpoint.json). The interruption record preserves SHA-256 hashes "
+                "for the original calibration and completed-trial prefix. The identical worker caps/speeds/network are checked again, "
+                "and the saved warm calibration is reused for the remaining trials; no new calibration is silently selected. "
+                "This matrix is protocol-matched but split across two infrastructure sessions, so it is not an uninterrupted live run. "
+                "That split must be considered alongside host load and calibration when interpreting live take-to-take variability.", ""]
+               if any(resume_histories.values()) else []),
             f"Sum of measured live-harness durations: **{live_seconds / 3600:.2f} h**. "
             "These include calibration, bandwidth setup, scheduler restarts and cleanup; they are not the sum of workload makespans.", "",
             "### Clock / sleep caveat", "",
             "The ledger field wall_seconds is measured with Python perf_counter, not by subtracting UTC timestamps. "
-            "They differ for image building, balanced cluster creation and the beginning of the balanced harness. "
-            "macOS power logs confirm idle sleep/dark-wake before full wake at 14:26:09 UTC. "
-            "The balanced result document starts at 14:27:00 UTC; its warm-up starts 14:27:32 UTC, after that full wake. "
-            "The retained power log shows no further sleep during the three measured calibration/trial matrices. "
-            "Therefore report both clocks; do not interpret the whole session's calendar span as CPU execution time or use it as an i5 speedup.", "",
+            "Calendar elapsed times can include infrastructure gaps or sleep/wake events, so both clocks are retained. "
+            "Sanitized sleep/wake events for the final run are saved in [final-observation.json](final-observation.json) "
+            "after the finalize stage. Do not interpret the full session's calendar span as CPU execution time or use it as an i5 speedup. "
+            "The workload's own Kubernetes timestamps and perf_counter durations are the primary matched protocol evidence.", "",
             "## Reproduction and artifact map", "",
             "Use the portable runner with the Node2 interpreter and a new isolated output directory. "
             "The stages are inventory, tests, local, kubernetes, analysis and finalize; the comparison generator takes --baseline and --current. "
             "Actual executable/argument vectors, UTC times, perf_counter durations, exits and logs are retained in [commands.json](commands.json).", "",
+            "- [interruption-checkpoint.json](interruption-checkpoint.json): preserved trial/calibration hashes and the resume target, when a host interruption occurred.",
             "- [hardware.json](hardware.json): sanitized host/software/dependency inventory and source SHA-256 hashes.",
             "- [environment-kubernetes.json](environment-kubernetes.json): exact source/environment at live execution, including the harness fix.",
             "- [images.json](images.json): loaded container image IDs and architectures.",
@@ -304,9 +340,11 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
                 for profile in PROFILES for batch in ("dag", "priority")
                 for metric in ("makespan_seconds", "mean_response_seconds")]),
         "Poorer twin ranking or larger MAPE is evidence of a portability/model limitation, not a reason to retune and overwrite these runs.", "",
-        "**Important:** balanced DAG makespan twin agreement fell from Spearman 0.68 / MAPE 6.85% on i5 "
-        "to −0.25 / 26.36% on M2; edge DAG MAPE rose from 5.84% to 41.07%. "
-        "The original twin-accuracy conclusion is therefore not reproduced on this host. "
+        f"**Important:** balanced DAG makespan twin agreement is Spearman {twin_old_balanced['spearman']:.2f} / "
+        f"MAPE {100 * twin_old_balanced['mape']:.2f}% on i5 versus Spearman {twin_new_balanced['spearman']:.2f} / "
+        f"MAPE {100 * twin_new_balanced['mape']:.2f}% on M2. Edge DAG MAPE is {100 * twin_old_edge['mape']:.2f}% "
+        f"on i5 versus {100 * twin_new_edge['mape']:.2f}% on M2. "
+        "A materially worse ranking or MAPE means the original twin-accuracy conclusion is not reproduced for that host/take. "
         "Use additional independently held-out M2 validation before treating twin policy recommendations as reliable. "
         "These observations do not identify overfitting, RAM, CPU architecture or any other single cause.", "",
         "## Priority preemption trade-off", "",
@@ -316,9 +354,13 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
                 [row["profile"], row["host"], row["preemptions_total"], fmt(row["adaptive_critical_median"]),
                  fmt(row["nonpreempt_critical_median"]), fmt(row["adaptive_makespan_median"]),
                  fmt(row["nonpreempt_makespan_median"])] for row in report["preemption_tradeoffs"]]),
-            "Balanced adaptive critical latency improved over no-preempt by about 8.16 s on i5 but only 0.81 s on M2. "
-            "In edge trials, adaptive preemptions fell from 12 to 8, and adaptive critical latency was **worse** than no-preempt on M2 "
-            "(14.71 versus 13.32 s). Thus the urgent-priority benefit did not transfer consistently either. "
+            f"Balanced adaptive critical-latency improvement over no-preempt is "
+            f"{balanced_preemption['i5']['nonpreempt_critical_median'] - balanced_preemption['i5']['adaptive_critical_median']:.2f} s on i5 "
+            f"and {balanced_preemption['M2']['nonpreempt_critical_median'] - balanced_preemption['M2']['adaptive_critical_median']:.2f} s on M2. "
+            f"Edge adaptive preemptions total {edge_preemption['i5']['preemptions_total']} on i5 versus "
+            f"{edge_preemption['M2']['preemptions_total']} on M2; its M2 critical medians are "
+            f"{edge_preemption['M2']['adaptive_critical_median']:.2f} s adaptive and "
+            f"{edge_preemption['M2']['nonpreempt_critical_median']:.2f} s without preemption. "
             "Asynchronous readiness, host performance and calibration are plausible influences, but this experiment does not isolate the cause.", "",
         "## Secondary comparison: local execution time versus the retained Ryzen rerun", "",
         "This is **not** the original i5 comparison. The secondary host was Ryzen 7 PRO 8840HS, 8 cores/16 threads, "
@@ -352,21 +394,24 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
                     for row in report["live"] if row["profile"] == profile and row["batch"] == batch
                     and row["metric"] != "makespan_seconds"])]
     (current / "RESPONSE_COMPARISON.md").write_text("\n".join(responses), encoding="utf-8")
-    resources = ["# Node2 resource context — Docker 4 GB → 7 GB", "",
-                 "This separate note prevents the user-selected Docker-memory increase from being confused with matched worker capacity or a measured memory speedup.", "",
-                 "## What actually changed", "",
-                 "At initial inspection Docker exposed 4,106,539,008 bytes (3.825 GiB). Before any timed local or live suite, "
-                 "the user increased its memory setting. The saved setting is 7,144 MiB (~6.98 GiB), with 1,024 MiB VM swap; "
-                 "Linux exposes 7,239,725,056 bytes (6.743 GiB). Docker retained 8 vCPUs. All retained Node2 suites used this latter configuration.", "",
+    configured = hardware["docker_configured"]
+    resources = ["# Node2 resource context — Docker resources", "",
+                 "This separate note prevents Docker VM headroom from being confused with matched worker capacity or a measured memory speedup.", "",
+                 "## What was used for this run", "",
+                 f"This run used the existing Docker setting: {configured.get('MemoryMiB', 'unknown')} MiB with "
+                 f"{configured.get('SwapMiB', 'unknown')} MiB VM swap; Docker exposed "
+                 f"{hardware['docker']['MemTotal'] / 2**30:.3f} GiB and {hardware['docker']['NCPU']} vCPUs. "
+                 "The earlier take-one project initially changed Docker from 4 GB to 7 GB; no complete 4 GB Node2 benchmark was ever run. "
+                 "Both M2 takes therefore use the same 7 GB global setting and are directly repeatable only at that global allocation.", "",
                  "No complete benchmark was run at 4 GB. Therefore **there is no measured 4-versus-7 GB performance comparison**. "
                  "The original i5's global Docker cap was not retained, so 7 GB cannot be called globally memory-matched to that computer.", "",
                  "## What stayed matched", "", *table(
                      ["Profile", "Worker", "CPU quota", "Memory MiB", "CPU shares", "Delay ms", "Rate Mbit/s"], [
                          [profile, node, caps["cpus"], caps["memory_mib"], caps["cpu_shares"],
-                          next(row["delay_ms"] for row in evidence["network"] if row["node"] == node),
-                          next(row["rate_mbit"] for row in evidence["network"] if row["node"] == node)]
+                          network_by_node[node]["delay_ms"], network_by_node[node]["rate_mbit"]]
                          for profile in PROFILES
                          for evidence in [load_json(current / "kind-validation" / f"{profile}-cluster.json")]
+                         for network_by_node in [{row["node"]: row for row in evidence["network"]}]
                          for node, caps in evidence["docker_caps"].items()]),
                  "Workers still expose six 0.5-CPU task slots in total, with the original per-task memory requests, emulated speeds, "
                  "network shaping and CPU shares. Increasing VM headroom does not increase these task slots. "
@@ -376,8 +421,8 @@ def documents(baseline: Path, current: Path, report: dict) -> None:
                  "It is a useful portability test under identical worker constraints, not a controlled CPU-only or memory-only experiment. "
                  "Faster cores, ARM64 versus x86-64, macOS/LinuxKit versus Windows/WSL2, storage and recalibration can change task/control-plane costs differently. "
                  "The M2's 8 GB unified memory also serves macOS and GPU; configuring nearly 7 GB for the VM leaves limited headroom.", "",
-                 "macOS swap was ~15 MiB at the first inventory and **2,007.75 MiB** in the saved end-of-live inventory while Kind remained running. "
-                 "See [environment-kubernetes-after.json](environment-kubernetes-after.json). "
+                 f"The initial host swap snapshot was `{hardware['swap']}` and the saved end-of-live snapshot was `{end_swap}`. "
+                 f"See [{after_kubernetes.name}]({after_kubernetes.name}). "
                  "These are endpoint snapshots, not peak/continuous telemetry; swapping was observed, but its effect on individual trials is unquantified. "
                  "Worker restart and integrity checks passed; absence of those failures does not prove absence of memory contention.", "",
                  "## How a separate capacity study would need to be designed", "",

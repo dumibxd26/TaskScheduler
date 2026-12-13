@@ -1,3 +1,4 @@
+import json
 import time
 from typing import Callable, Optional
 
@@ -103,7 +104,9 @@ class SchedulerEngine:
             sorted_tasks=sorted_tasks,
             data_placement=self.data_placement,
         )
+        decide_started = time.perf_counter()
         actions: ActionSet = self.policy.decide(state)
+        decide_ms = (time.perf_counter() - decide_started) * 1000.0
 
         # 5a. Preemptions.
         entry_by_id = {e.task.task_instance_id: e for e in sorted_tasks}
@@ -167,12 +170,18 @@ class SchedulerEngine:
             dispatched.add(place.task_instance_id)
             print(f"[DISPATCH] '{place.task_instance_id}' "
                   f"({entry.effective_priority.name}) -> {place.node_id}")
+            if place.prediction:
+                record = {"node": place.node_id, "score": place.score,
+                          "decided_at": state.now, "decide_ms": decide_ms,
+                          **place.prediction}
+                print(f"[PREDICT] '{place.task_instance_id}' "
+                      f"{json.dumps(record, sort_keys=True)} at={state.now:.3f}")
 
         for hold in actions.hold:
             entry = entry_by_id.get(hold.task_instance_id)
             prio = entry.effective_priority.name if entry else "?"
             print(f"[DISPATCH] HOLD '{hold.task_instance_id}' "
-                  f"({prio}) - {hold.reason}")
+                  f"({prio}) - {hold.reason} at={state.now:.3f}")
 
         self.queue.remove_tasks(dispatched | dropped)
         return actions

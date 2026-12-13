@@ -128,6 +128,68 @@ def test_scheduler_events_keep_cluster_clock_timestamps():
     assert len(events["error_lines"]) == 1
 
 
+def test_engine_predictions_and_holds_reach_trial_events(capsys):
+    from engine import SchedulerEngine
+    from models.cluster import ClusterScenario, Node
+    from models.enums import NodeType, PriorityClass, TaskClass, WorkflowClass
+    from models.profile_store import ProfileStore
+    from models.workload import (
+        TaskInstance, TaskTemplate, WorkflowInstance, WorkflowTemplate)
+    from services.policy import EFTPolicy
+    from services.queue_manager import QueueManager
+    from services.scheduler import PlacementAlgorithm, WorkflowSchedulerRunner
+    from services.workflow_manager import ReadinessResolver
+
+    tasks = {
+        name: TaskInstance(task_instance_id=name, workflow_instance_id="wf",
+                           task_template_id="tmpl")
+        for name in ("ts-exp-t001-a", "ts-exp-t001-b")
+    }
+    tasks["ts-exp-t001-a"].input_bytes_by_node = {"node-b": 1000}
+    workflow = WorkflowInstance(
+        workflow_instance_id="wf", workflow_template_id="wf-tmpl",
+        workflow_class=WorkflowClass.BATCH, priority=PriorityClass.BATCH,
+        preemptable=True, task_instances=dict(tasks))
+    template = TaskTemplate(
+        task_template_id="tmpl", name="task", task_class=TaskClass.CPU_BOUND,
+        cpu_request=4, memory_request=128, image_name="task:v1",
+        compatible_node_types=[NodeType.GENERAL])
+    workflow_template = WorkflowTemplate(
+        workflow_template_id="wf-tmpl", name="wf", workflow_class=WorkflowClass.BATCH,
+        default_priority=PriorityClass.BATCH, default_preemptable=True,
+        tasks={"tmpl": template})
+    queue = QueueManager()
+    queue.enqueue_ready_tasks(list(tasks.values()), workflow)
+    store = ProfileStore()
+    cluster = ClusterScenario(
+        scenario_id="test", name="test", description="",
+        nodes=[Node(node_id="node-a", node_type=NodeType.GENERAL, total_cpu=4,
+                    total_memory=4096, free_cpu=4, free_memory=4096)],
+        bandwidth_matrix={("node-b", "node-a"): 100.0})
+    engine = SchedulerEngine(
+        queue, ReadinessResolver(), WorkflowSchedulerRunner(store, PlacementAlgorithm(store)),
+        {"wf-tmpl": workflow_template}, policy=EFTPolicy(),
+        resolve_dependencies=False, clock=lambda: 50.0)
+
+    engine.run_tick(cluster)
+    events = parse_scheduler_events(capsys.readouterr().out, "ts-exp-t001-")
+
+    prediction, = events["predictions"]
+    assert prediction["pod"] == "ts-exp-t001-a"
+    assert prediction["node"] == "node-a"
+    assert prediction["transfer_s"] == 10.0
+    assert prediction["finish_at"] == 50.0 + prediction["startup_s"] + 10.0 \
+        + prediction["runtime_s"]
+    assert prediction["inputs"] == [
+        {"producer": "node-b", "bytes": 1000, "bandwidth_bytes_s": 100.0}]
+    assert prediction["coverage_exploration"] is True
+    assert prediction["decide_ms"] >= 0
+    assert events["holds"] == [{
+        "pod": "ts-exp-t001-b", "reasons": {"no_feasible_node": 1},
+        "first_at": 50.0, "last_at": 50.0}]
+    assert events["error_lines"] == []
+
+
 def test_scheduler_wide_errors_are_kept_without_a_trial_prefix():
     log = "\n".join([
         "[SCHED] tick error: 'NoneType' object is not subscriptable",

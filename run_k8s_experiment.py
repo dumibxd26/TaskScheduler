@@ -193,8 +193,9 @@ def task_metrics(log_text):
 
 
 def parse_scheduler_events(log_text, prefix):
-    """Bind and preemption events (with cluster-clock epochs) for a trial."""
+    """Bind, prediction, hold, and preemption events (cluster-clock epochs) for a trial."""
     binds, preemptions, errors, scheduler_errors, completions = [], [], [], [], []
+    predictions, holds = [], {}
     for line in log_text.splitlines():
         if any(marker in line for marker in SCHEDULER_ERROR_MARKERS):
             scheduler_errors.append(line)
@@ -202,6 +203,24 @@ def parse_scheduler_events(log_text, prefix):
             continue
         at = _AT.search(line)
         pod = _POD.search(line)
+        if line.startswith("[PREDICT]") and pod:
+            payload = line[pod.end():].rsplit(" at=", 1)[0].strip()
+            try:
+                record = json.loads(payload)
+            except json.JSONDecodeError:
+                errors.append(line)
+                continue
+            predictions.append({"pod": pod.group(1),
+                                "at": float(at.group(1)) if at else None, **record})
+            continue
+        if line.startswith("[DISPATCH] HOLD") and pod:
+            reason = line[pod.end():].split(" - ", 1)[-1].rsplit(" at=", 1)[0].strip()
+            stamp = float(at.group(1)) if at else None
+            hold = holds.setdefault(pod.group(1), {
+                "pod": pod.group(1), "reasons": {}, "first_at": stamp, "last_at": stamp})
+            hold["reasons"][reason] = hold["reasons"].get(reason, 0) + 1
+            hold["last_at"] = stamp
+            continue
         if line.startswith("[BIND]") and pod:
             node = line.split("->")[-1].split("'")[1] if "->" in line else None
             binds.append({"pod": pod.group(1), "node": node,
@@ -216,7 +235,8 @@ def parse_scheduler_events(log_text, prefix):
         if "ERROR" in line or "tick error" in line or "failed" in line.lower():
             errors.append(line)
     return {"binds": binds, "preemptions": preemptions, "error_lines": errors,
-            "scheduler_errors": scheduler_errors, "completions": completions}
+            "scheduler_errors": scheduler_errors, "completions": completions,
+            "predictions": predictions, "holds": list(holds.values())}
 
 
 class KubernetesExperiment:

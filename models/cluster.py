@@ -141,19 +141,21 @@ class ClusterScenario:
 
     # ---- Bandwidth matrix (ProblemSpecification.md §2.5, §4.8) ----
     # Pair-wise bytes/second estimates between every (producer, consumer) node pair.
-    # Populated by the BandwidthCollector (Phase 2). Until then, get_bandwidth()
-    # falls back to default_bandwidth_bytes_per_s for any missing pair.
+    # A missing pair falls back to the slowest measured link, or to
+    # default_bandwidth_bytes_per_s when nothing has been measured yet.
     bandwidth_matrix: Dict[Tuple[str, str], float] = field(default_factory=dict)
     default_bandwidth_bytes_per_s: float = 100.0 * 1024 * 1024  # 100 MB/s
 
     def get_bandwidth(self, producer_node_id: str, consumer_node_id: str) -> float:
         """
         Bytes/second between two nodes. Same node => +inf (no transfer).
-        Missing pair => default_bandwidth_bytes_per_s.
+        Missing pair => slowest measured link, else default_bandwidth_bytes_per_s.
         """
         if producer_node_id == consumer_node_id:
             return float("inf")
-        return self.bandwidth_matrix.get(
-            (producer_node_id, consumer_node_id),
-            self.default_bandwidth_bytes_per_s,
-        )
+        measured = self.bandwidth_matrix.get((producer_node_id, consumer_node_id))
+        if measured is not None:
+            return measured
+        if self.bandwidth_matrix:
+            return min(self.bandwidth_matrix.values())
+        return self.default_bandwidth_bytes_per_s

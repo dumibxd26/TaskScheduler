@@ -10,7 +10,6 @@ from services.policy import (
 )
 from services.data_placement import DataPlacement
 from services.dag_metrics import compute_upward_ranks
-from services.ect import _get_expected_runtime, _get_startup
 from services.transfer_prediction import TransferPredictor
 from models.enums import TaskState, WorkflowState
 
@@ -112,7 +111,9 @@ class SchedulerEngine:
             data_placement=self.data_placement,
             transfer_plan=plan if predictor and predictor.mode == "on" else None,
         )
+        decide_started = time.perf_counter()
         actions: ActionSet = self.policy.decide(state)
+        decide_ms = (time.perf_counter() - decide_started) * 1000.0
 
         # 5a. Preemptions.
         entry_by_id = {e.task.task_instance_id: e for e in sorted_tasks}
@@ -178,52 +179,42 @@ class SchedulerEngine:
             dispatched.add(place.task_instance_id)
             print(f"[DISPATCH] '{place.task_instance_id}' "
                   f"({entry.effective_priority.name}) -> {place.node_id}")
+            if predictor and place.prediction:
+                predictor.bind(place.task_instance_id, place.node_id,
+                               entry.task.input_bytes_by_node, place.prediction["startup_s"])
 
         for hold in actions.hold:
             entry = entry_by_id.get(hold.task_instance_id)
             prio = entry.effective_priority.name if entry else "?"
             print(f"[DISPATCH] HOLD '{hold.task_instance_id}' "
-                  f"({prio}) - {hold.reason}")
+                  f"({prio}) - {hold.reason} at={state.now:.3f}")
 
         self.queue.remove_tasks(dispatched | dropped)
-        if predictor and dispatched:
-            self._record_predictions(predictor, state, actions, dispatched,
-                                     entry_by_id, nodes_by_id)
+        if dispatched:
+            self._record_predictions(state, actions, dispatched, decide_ms)
         return actions
 
-    @staticmethod
-    def _record_predictions(predictor, state, actions, dispatched, entries, nodes):
+    def _record_predictions(self, state, actions, dispatched, decide_ms):
         # Use the whole successful batch, not the order in which binds returned.
-        records = []
+        predictor = self.transfer_predictor
+        plan = predictor.plan if predictor else None
+        durations = plan.durations() if plan else {}
         for action in actions.place:
             pod = action.task_instance_id
-            if pod not in dispatched:
+            if pod not in dispatched or not action.prediction:
                 continue
-            entry = entries[pod]
-            node = nodes[action.node_id]
-            startup = _get_startup(state.profile_store, entry.task_template_id, node)
-            predictor.bind(pod, node.node_id, entry.task.input_bytes_by_node, startup)
-            records.append((action, entry, node, startup))
-        plan = predictor.plan
-        durations = plan.durations()
-        for action, entry, node, startup in records:
-            pod = action.task_instance_id
-            action.transfer_seconds = durations.get(pod, 0.0)
-            runtime = _get_expected_runtime(state.profile_store, entry.task_template_id, node)
-            inputs = [
-                {"producer": src, "bytes": size,
-                 "bandwidth_bytes_s": state.cluster.get_bandwidth(src, node.node_id),
-                 "estimated_bytes_s": plan.bandwidth(src, node.node_id),
-                 "samples": len(predictor.history.get((src, node.node_id), ()))}
-                for src, size in entry.task.input_bytes_by_node.items()
-                if src != node.node_id and size > 0
-            ]
-            prediction = {
-                "pod": pod, "node": node.node_id, "template": entry.task_template_id,
-                "workflow": entry.workflow.workflow_instance_id, "decided_at": state.now,
-                "mode": predictor.mode, "inputs": inputs, "startup_s": startup,
-                "runtime_s": runtime, "shared_transfer_s": action.transfer_seconds,
-                "transfer_s": sum(i["bytes"] / i["bandwidth_bytes_s"] for i in inputs),
-                "finish_at": state.now + startup + action.transfer_seconds + runtime,
-            }
-            print(f"[PREDICT] {json.dumps(prediction)}")
+            record = {"node": action.node_id, "score": action.score, "decided_at": state.now,
+                      "decide_ms": decide_ms, **action.prediction}
+            if predictor and plan:
+                action.transfer_seconds = durations.get(pod, 0.0)
+                record["mode"] = predictor.mode
+                if "shared_transfer_s" in record:
+                    record["policy_transfer_s"] = record["shared_transfer_s"]
+                record["shared_transfer_s"] = action.transfer_seconds
+                record["finish_at"] = (state.now + record["startup_s"]
+                                       + action.transfer_seconds + record["runtime_s"])
+                for item in record["inputs"]:
+                    link = (item["producer"], action.node_id)
+                    item["estimated_bytes_s"] = plan.bandwidth(*link)
+                    item["samples"] = len(predictor.history.get(link, ()))
+            print(f"[PREDICT] '{pod}' {json.dumps(record, sort_keys=True)} at={state.now:.3f}")

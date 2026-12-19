@@ -157,7 +157,8 @@ class TransferPredictor:
                 learned = ((PROBE_WEIGHT * rates[link] + len(periods) * learned)
                            / (PROBE_WEIGHT + len(periods)))
             rates[link] = learned
-        plan = TransferPlan(rates, cluster.default_bandwidth_bytes_per_s)
+        fallback = min(cluster.bandwidth_matrix.values(), default=cluster.default_bandwidth_bytes_per_s)
+        plan = TransferPlan(rates, fallback)
         if self.plan is not None:
             plan.pulls = self.plan.pulls.copy()
         # A partial measurement is a per-copy rate, not a link capacity.

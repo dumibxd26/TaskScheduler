@@ -35,7 +35,7 @@ import os
 import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from models.cluster import ClusterScenario, Node
 from models.enums import PriorityClass, TaskState
@@ -64,6 +64,7 @@ class PlaceAction:
     expected_runtime: Optional[float] = None
     transfer_seconds: float = 0.0
     score: float = 0.0
+    prediction: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -249,15 +250,60 @@ def estimated_finish(state: SchedulerState, entry: "TaskEntry", node: Node,
         transfer_plan=state.transfer_plan)
 
 
+def placement_prediction(state: SchedulerState, entry: "TaskEntry", tmpl: TaskTemplate,
+                         node: Node, feasible: Sequence[Node],
+                         detail: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Shared learned-profile estimate for the chosen node and every alternative."""
+    from services.data_placement import DataPlacement
+    from services.ect import transfer_seconds
+
+    wf_tmpl = state.workflow_templates[entry.workflow.workflow_template_id]
+    data_placement = (
+        state.data_placement if state.data_placement is not None else DataPlacement())
+
+    def estimate(candidate: Node) -> Dict[str, Any]:
+        startup = _get_startup(state.profile_store, entry.task_template_id, candidate)
+        transfer = transfer_seconds(
+            entry.task, tmpl, candidate, entry.workflow, wf_tmpl,
+            data_placement, {}, state.cluster)
+        runtime = _get_expected_runtime(
+            state.profile_store, entry.task_template_id, candidate)
+        return {"node": candidate.node_id, "startup_s": startup,
+                "transfer_s": transfer, "runtime_s": runtime,
+                "finish_at": state.now + startup + transfer + runtime}
+
+    profile = state.profile_store.get_profile(entry.task_template_id)
+    observed = profile.metrics_by_node.get(node.node_id) if profile else None
+    chosen = estimate(node)
+    del chosen["node"]
+    return {
+        **chosen,
+        "template": entry.task_template_id,
+        "workflow": entry.workflow.workflow_instance_id,
+        "enqueued_at": entry.enqueue_time,
+        "profile_samples": observed.count if observed else 0,
+        "inputs": [
+            {"producer": producer, "bytes": size,
+             "bandwidth_bytes_s": state.cluster.get_bandwidth(producer, node.node_id)}
+            for producer, size in entry.task.input_bytes_by_node.items()
+            if producer != node.node_id and size > 0
+        ],
+        "alternatives": [estimate(candidate) for candidate in feasible
+                         if candidate.node_id != node.node_id],
+        **(detail or {}),
+    }
+
+
 def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
                 choose: Callable[["TaskEntry", TaskTemplate, List[Node]],
-                                 Optional[Tuple[Node, float]]],
+                                 Optional[Tuple[Node, float] | Tuple[Node, float, Dict[str, Any]]]],
                 actions: ActionSet,
                 on_unplaced: Optional[Callable[["TaskEntry"], bool]] = None) -> None:
     """Place units in order with all-or-nothing gang semantics.
 
-    ``choose`` returns ``(node, score)`` or None. ``on_unplaced`` may plan a
-    preemption for a single-task unit and returns True when it did.
+    ``choose`` returns ``(node, score)``, ``(node, score, detail)`` or None.
+    ``on_unplaced`` may plan a preemption for a single-task unit and returns
+    True when it did.
     """
     for unit in units:
         placed: List[PlaceAction] = []
@@ -269,9 +315,12 @@ def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
             if choice is None:
                 failed_entry = entry
                 break
-            node, score = choice
+            node, score, *detail = choice
+            prediction = placement_prediction(
+                state, entry, tmpl, node, feasible, detail[0] if detail else None)
             action = _register(state, entry, node, tmpl)
             action.score = score
+            action.prediction = prediction
             placed.append(action)
             if state.transfer_plan is not None and entry.task.input_bytes_by_node:
                 state.transfer_plan.add(
@@ -343,7 +392,7 @@ class EFTPolicy(Policy):
         def choose(entry, tmpl, feasible):
             explore = coverage_choice(state, entry, feasible)
             if explore is not None:
-                return explore, 0.0
+                return explore, 0.0, {"coverage_exploration": True}
             scored = [
                 (estimated_finish(state, entry, node, tmpl), node.node_id, node)
                 for node in feasible
@@ -456,13 +505,15 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
                     scored.append((self._lookahead(state, entry, node, own),
                                    node.node_id, node))
                 score, _, node = min(scored, key=lambda item: (item[0], item[1]))
+            detail: Dict[str, Any] = {"coverage_exploration": explore is not None}
             if state.transfer_plan is None:
+                detail["shared_transfer_s"] = self._transfer_s(state, entry, node)
                 for producer, size in entry.task.input_bytes_by_node.items():
                     if producer != node.node_id and size > 0:
                         self._recent_flows.append((
                             producer, node.node_id, state.now,
                             size / self._bandwidth(state, producer, node.node_id)))
-            return node, score
+            return node, score, detail
 
         for unit in units:
             # Count each tentative pull once, and discard it if the gang rolls back.
@@ -625,7 +676,7 @@ class AdaptivePolicy(Policy):
         def choose(entry, tmpl, feasible):
             explore = coverage_choice(state, entry, feasible)
             if explore is not None:
-                return explore, 0.0
+                return explore, 0.0, {"coverage_exploration": True}
             scored = [
                 (self.score(state, entry, node, tmpl), node.node_id, node)
                 for node in feasible

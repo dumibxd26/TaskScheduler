@@ -12,7 +12,7 @@ from models.workload import (
     WorkflowInstance,
     WorkflowTemplate,
 )
-from services.policy import AdaptivePolicy, SchedulerState
+from services.policy import AdaptivePolicy, EFTPolicy, SchedulerState
 from services.data_placement import DataPlacement
 from services.ect import transfer_seconds
 from services.policy import LegacyEightFactorPolicy, build_policy
@@ -91,6 +91,29 @@ def general_node(node_id):
         free_cpu=4,
         free_memory=4096,
     )
+
+
+def test_placement_prediction_records_chosen_node_and_alternatives():
+    state = policy_state(ProfileStore(), [general_node("node-a"), general_node("node-b")])
+
+    action = EFTPolicy().decide(state).place[0]
+    prediction = action.prediction
+
+    assert [item["node"] for item in prediction["alternatives"]] == [
+        {"node-a", "node-b"}.difference({action.node_id}).pop()]
+    assert prediction["profile_samples"] == 0
+    assert prediction["enqueued_at"] == state.now
+    assert prediction["finish_at"] == state.now + prediction["startup_s"] \
+        + prediction["transfer_s"] + prediction["runtime_s"]
+
+
+def test_heft_ra_prediction_includes_shared_transfer_estimate():
+    state = policy_state(ProfileStore(), [general_node("node-a")])
+
+    prediction = build_policy("heft-ra").decide(state).place[0].prediction
+
+    assert prediction["shared_transfer_s"] == 0.0
+    assert prediction["coverage_exploration"] is True
 
 
 def test_live_legacy_variants_configure_the_shared_runner():

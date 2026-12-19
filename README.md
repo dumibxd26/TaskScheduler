@@ -375,9 +375,21 @@ predictor. Set `TS_TRANSFER_PREDICTOR` on `ts-scheduler` before a run:
 
 | Mode | Behaviour |
 |---|---|
-| `off` (default) | Original policy scoring, no scheduler progress polling. |
+| `off` (default) | Original policy scoring and diagnostics, no scheduler progress polling. |
 | `shadow` | Record predictions for actual placements without feeding them into policy scores. |
 | `on` | Also use the estimates for EFT, HEFT, HEFT-RA, HEFT-RA-cap and Adaptive placement. |
+
+The older completed-copy learner is an independent comparison mode. Enable it
+with `TS_TRANSFER_LEARNING=1` or `--transfer-learning on` only when the new
+predictor is `off`. Both are disabled by default. An experiment cannot resume
+with different predictor or learner settings.
+
+The same images work on one or more physical computers. A single Kubernetes
+worker has no remote links to probe. Multiple Kind workers on one host still
+have separate node-local storage and use HTTP between workers. With multiple
+workers the scheduler waits up to `TS_BANDWIDTH_WAIT_S` (default 600 seconds)
+for directed probes. Missing pairs then use the slowest measured rate, or
+the configured default if there are no measurements.
 
 This estimates task costs, **not** which workflow policy will win. A candidate
 sees earlier reservations; the logged `[PREDICT]` estimate includes all

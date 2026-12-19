@@ -194,23 +194,46 @@ def task_metrics(log_text):
 
 
 def parse_scheduler_events(log_text, prefix):
-    """Bind and preemption events (with cluster-clock epochs) for a trial."""
+    """Bind, prediction, hold, and preemption events (cluster-clock epochs) for a trial."""
     binds, preemptions, errors, scheduler_errors, completions = [], [], [], [], []
-    predictions, updates = [], []
+    predictions, updates, holds, transfers = [], [], {}, []
     for line in log_text.splitlines():
         if any(marker in line for marker in SCHEDULER_ERROR_MARKERS):
             scheduler_errors.append(line)
         if prefix not in line:
             continue
-        if line.startswith(("[PREDICT] ", "[TRANSFER_ETA] ")):
+        if line.startswith(("[PREDICT] {", "[TRANSFER_ETA] ")):
             marker, payload = line.split(" ", 1)
-            record = json.loads(payload)
+            try:
+                record = json.loads(payload)
+            except json.JSONDecodeError:
+                errors.append(line)
+                continue
             if record["pod"].startswith(prefix):
                 target = predictions if marker == "[PREDICT]" else updates
                 target.append(record)
             continue
         at = _AT.search(line)
         pod = _POD.search(line)
+        if line.startswith(("[PREDICT]", "[XFER]")) and pod:
+            payload = line[pod.end():].rsplit(" at=", 1)[0].strip()
+            try:
+                record = json.loads(payload)
+            except json.JSONDecodeError:
+                errors.append(line)
+                continue
+            target = predictions if line.startswith("[PREDICT]") else transfers
+            target.append({"pod": pod.group(1),
+                           "at": float(at.group(1)) if at else None, **record})
+            continue
+        if line.startswith("[DISPATCH] HOLD") and pod:
+            reason = line[pod.end():].split(" - ", 1)[-1].rsplit(" at=", 1)[0].strip()
+            stamp = float(at.group(1)) if at else None
+            hold = holds.setdefault(pod.group(1), {
+                "pod": pod.group(1), "reasons": {}, "first_at": stamp, "last_at": stamp})
+            hold["reasons"][reason] = hold["reasons"].get(reason, 0) + 1
+            hold["last_at"] = stamp
+            continue
         if line.startswith("[BIND]") and pod:
             node = line.split("->")[-1].split("'")[1] if "->" in line else None
             binds.append({"pod": pod.group(1), "node": node,
@@ -224,9 +247,10 @@ def parse_scheduler_events(log_text, prefix):
                                 "line": line})
         if "ERROR" in line or "tick error" in line or "failed" in line.lower():
             errors.append(line)
-    return {"binds": binds, "predictions": predictions, "transfer_updates": updates,
-            "preemptions": preemptions, "error_lines": errors,
-            "scheduler_errors": scheduler_errors, "completions": completions}
+    return {"binds": binds, "preemptions": preemptions, "error_lines": errors,
+            "scheduler_errors": scheduler_errors, "completions": completions,
+            "predictions": predictions, "holds": list(holds.values()),
+            "transfers": transfers, "transfer_updates": updates}
 
 
 class KubernetesExperiment:
@@ -403,7 +427,10 @@ class KubernetesExperiment:
                 return ""
             raise
 
-    def configure_scheduler(self, policy, seed, configmap, profile_path):
+    def configure_scheduler(self, policy, seed, configmap, profile_path,
+                            transfer_learning=False):
+        if transfer_learning and self.transfer_predictor != "off":
+            raise ValueError("Select either legacy transfer learning or the transfer predictor")
         patch = {
             "spec": {
                 "template": {
@@ -422,6 +449,8 @@ class KubernetesExperiment:
                                 {"name": "TS_PROFILE_PATH", "value": profile_path},
                                 {"name": "TS_PROFILE_CONFIGMAP", "value": configmap},
                                 {"name": "TS_PERSIST_INTERVAL_S", "value": "5"},
+                                {"name": "TS_TRANSFER_LEARNING",
+                                 "value": "1" if transfer_learning else "0"},
                             ],
                         }],
                     },
@@ -459,6 +488,7 @@ class KubernetesExperiment:
             "profile_configmap": configmap,
             "profile_path": profile_path,
             "warm_profile_loaded": loaded,
+            "transfer_learning": transfer_learning,
         }
         if policy.startswith("legacy"):
             configuration["legacy_weights"] = asdict(
@@ -690,6 +720,50 @@ def calibrate(experiment, templates, run_id, seed, workers):
     }
 
 
+def load_resume_document(path: str, *, profile: str, seed: int, repetitions: int,
+                         policies: list[str], batches: list[str],
+                         transfer_predictor: str = "off",
+                         transfer_learning: bool = False) -> tuple[dict, list[tuple], int]:
+    output = Path(path)
+    if not output.exists():
+        raise ValueError(f"resume output does not exist: {output}")
+    document = json.loads(output.read_text(encoding="utf-8"))
+    expected = {
+        "schema_version": 2, "experiment": EXPERIMENT_NAME, "profile": profile,
+        "seed": seed, "repetitions": repetitions,
+        "policies": policies, "batches": batches,
+    }
+    for key, value in expected.items():
+        if document.get(key) != value:
+            raise ValueError(f"resume {key} is {document.get(key)!r}, expected {value!r}")
+    if document.get("transfer_predictor", "off") != transfer_predictor:
+        raise ValueError("resume transfer-predictor setting differs from the saved protocol")
+    if document.get("transfer_learning", False) != transfer_learning:
+        raise ValueError("resume transfer-learning setting differs from the saved protocol")
+    if document.get("completed_at") and not document.get("error"):
+        raise ValueError("resume output is already complete")
+    if not document.get("calibration", {}).get("profiles_json"):
+        raise ValueError("resume output has no saved warm calibration")
+    schedule = [tuple(row) for row in document.get("schedule", [])]
+    expected_schedule = trial_schedule(batches, policies, repetitions, seed)
+    if schedule != expected_schedule:
+        raise ValueError("resume schedule differs from the seeded protocol")
+    trials = document.get("trials", [])
+    if len(trials) > len(schedule):
+        raise ValueError("resume output has more trials than the saved schedule")
+    for index, trial in enumerate(trials, start=1):
+        repetition, batch, policy = schedule[index - 1]
+        if trial.get("trial_id") != f"t{index:03d}" or (
+                trial.get("repetition"), trial.get("batch"), trial.get("policy")) != (
+                    repetition, batch, policy):
+            raise ValueError(f"resume trial {index} does not match the saved schedule")
+        if not trial.get("finished_at") or not trial.get("scheduler", {}).get("warm_profile_loaded"):
+            raise ValueError(f"resume trial {index} is incomplete or lacks a confirmed warm profile")
+        if any(workflow.get("state") != "FINISHED" for workflow in trial.get("workflows", [])):
+            raise ValueError(f"resume trial {index} contains an unfinished workflow")
+    return document, schedule, len(trials)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True,
@@ -706,7 +780,14 @@ def main():
     parser.add_argument("--templates", default="experiments/k8s/tasktemplates.yaml")
     parser.add_argument("--batch-file", default="experiments/k8s/batches.yaml")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--resume", action="store_true",
+                        help="continue a partial output from its saved calibration and trials")
+    parser.add_argument("--transfer-learning", choices=("on", "off"), default="off",
+                        help="use the legacy transfer learner instead of the transfer predictor")
     args = parser.parse_args()
+    transfer_learning = args.transfer_learning == "on"
+    if transfer_learning and args.transfer_predictor != "off":
+        parser.error("--transfer-learning on requires --transfer-predictor off")
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
 
@@ -715,46 +796,76 @@ def main():
         if batch not in batches["batches"]:
             parser.error(f"unknown batch {batch!r}")
     run_id = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
+    if args.resume:
+        document, schedule, start_index = load_resume_document(
+            args.output, profile=args.profile, seed=args.seed,
+            repetitions=args.repetitions, policies=args.policies, batches=args.batches,
+            transfer_predictor=args.transfer_predictor, transfer_learning=transfer_learning)
     experiment = KubernetesExperiment(args.namespace, args.timeout_seconds, args.transfer_predictor)
     templates = experiment.apply_tasktemplates(args.templates)
     experiment.clean_experiment_objects()
     experiment.refresh_bandwidth()
-    schedule = trial_schedule(args.batches, args.policies, args.repetitions, args.seed)
-    document = {
-        "schema_version": 2,
-        "experiment": EXPERIMENT_NAME,
-        "profile": args.profile,
-        "run_id": run_id,
-        "seed": args.seed,
-        "repetitions": args.repetitions,
-        "policies": args.policies,
-        "transfer_predictor": args.transfer_predictor,
-        "batches": args.batches,
-        "batch_definitions": {name: batches["batches"][name] for name in args.batches},
-        "priority_delay_seconds": batches.get("priority_delay_s", 0),
-        "templates": templates,
-        "schedule": [list(item) for item in schedule],
-        "started_at": utc_now(),
-        "completed_at": None,
-        "cluster": experiment.cluster_metadata(),
-        "calibration": None,
-        "trials": [],
-    }
-    write_results(args.output, document)
+    if args.resume:
+        if templates != document["templates"]:
+            raise ValueError("resume task templates differ from the saved protocol")
+        expected_definitions = {name: batches["batches"][name] for name in args.batches}
+        if expected_definitions != document.get("batch_definitions"):
+            raise ValueError("resume batch definitions differ from the saved protocol")
+        if float(batches.get("priority_delay_s", 0)) != float(
+                document.get("priority_delay_seconds", 0)):
+            raise ValueError("resume priority delay differs from the saved protocol")
+        run_id = document["run_id"]
+        history = document.setdefault("resume_history", [])
+        history.append({
+            "resumed_at": utc_now(), "completed_trials_before_resume": start_index,
+            "reason": "operator requested resume",
+        })
+        document["error"] = None
+        document["completed_at"] = None
+        write_results(args.output, document)
+        print(f"Resuming {args.profile} after {start_index}/{len(schedule)} trials", flush=True)
+    else:
+        schedule = trial_schedule(args.batches, args.policies, args.repetitions, args.seed)
+        start_index = 0
+        document = {
+            "schema_version": 2,
+            "experiment": EXPERIMENT_NAME,
+            "profile": args.profile,
+            "run_id": run_id,
+            "seed": args.seed,
+            "repetitions": args.repetitions,
+            "policies": args.policies,
+            "batches": args.batches,
+            "batch_definitions": {name: batches["batches"][name] for name in args.batches},
+            "priority_delay_seconds": batches.get("priority_delay_s", 0),
+            "transfer_learning": transfer_learning,
+            "transfer_predictor": args.transfer_predictor,
+            "templates": templates,
+            "schedule": [list(item) for item in schedule],
+            "started_at": utc_now(),
+            "completed_at": None,
+            "cluster": experiment.cluster_metadata(),
+            "calibration": None,
+            "trials": [],
+        }
+        write_results(args.output, document)
 
     try:
-        workers = len(experiment.worker_nodes())
-        document["calibration"] = calibrate(
-            experiment, templates, run_id, args.seed, workers)
-        write_results(args.output, document)
+        if not args.resume:
+            workers = len(experiment.worker_nodes())
+            document["calibration"] = calibrate(
+                experiment, templates, run_id, args.seed, workers)
+            write_results(args.output, document)
         warm_profiles = document["calibration"]["profiles_json"]
         experiment.clean_experiment_objects()
-        for index, (repetition, batch, policy) in enumerate(schedule, start=1):
+        for index, (repetition, batch, policy) in enumerate(
+                schedule[start_index:], start=start_index + 1):
             trial_id = f"t{index:03d}"
             configmap = f"ts-profiles-{run_id}-{trial_id}"
             experiment.write_profile_configmap(configmap, warm_profiles)
             scheduler = experiment.configure_scheduler(
-                policy, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json")
+                policy, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json",
+                transfer_learning)
             bodies = batch_bodies(batches, batch, run_id, trial_id, policy)
             started, workflows = run_workflows(
                 experiment, bodies, float(batches.get("priority_delay_s", 0)))
@@ -782,7 +893,7 @@ def main():
         write_results(args.output, document)
     except Exception as exc:
         document["error"] = f"{type(exc).__name__}: {exc}"
-        document["completed_at"] = utc_now()
+        document["completed_at"] = None if args.resume else utc_now()
         write_results(args.output, document)
         raise
     print(f"Wrote {args.output}")

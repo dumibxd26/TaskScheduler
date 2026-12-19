@@ -35,6 +35,7 @@ from models.enums import (NodeType, PriorityClass, TaskClass, TaskState,
 from models.profile_store import ProfileStore
 from models.workload import (TaskInstance, TaskTemplate, WorkflowInstance,
                              WorkflowTemplate)
+from services.bandwidth import TransferModel
 from services.dag_metrics import compute_live_upward_ranks
 from services.data_placement import DataPlacement
 from services.observer import ExecutionObserver
@@ -59,6 +60,13 @@ PROFILE_PATH = os.environ.get("TS_PROFILE_PATH", "/data/profiles_learned.json")
 CONFIGMAP_NAME = os.environ.get("TS_PROFILE_CONFIGMAP", "ts-scheduler-profiles")
 WORKFLOW_IDLE_GC_S = float(os.environ.get("TS_WORKFLOW_IDLE_GC_S", "600"))
 DEFAULT_BANDWIDTH_BYTES_S = 100.0 * 1024 * 1024
+# Placement waits this long for a full probe round before using fallbacks.
+BANDWIDTH_WAIT_S = float(os.environ.get("TS_BANDWIDTH_WAIT_S", "600"))
+BANDWIDTH_RECHECK_S = 5.0
+TRANSFER_LEARNING = os.environ.get("TS_TRANSFER_LEARNING", "1").lower() not in (
+    "0", "false", "off", "no")
+# Same window HEFT-RA uses to count pulls that still share a producer's egress.
+ACTIVE_PULL_WINDOW_S = 20.0
 
 _TASK_CLASS_MAP = {
     "CPU_BOUND": TaskClass.CPU_BOUND,
@@ -133,6 +141,13 @@ class TsScheduler:
         # Older tests and helpers refer to these names.
         self._cluster_lock = self._lock
         self._state_lock = self._lock
+        self._bandwidth_gate_open = False
+        self._bandwidth_wait_logged = False
+        self._bandwidth_checked_at = time.monotonic()
+        self._bandwidth_deadline = time.monotonic() + BANDWIDTH_WAIT_S
+        self.transfers = TransferModel()
+        self._active_pulls: Dict[str, tuple] = {}
+        print(f"[SCHED] Transfer learning: {'on' if TRANSFER_LEARNING else 'off'}")
         self._cluster: Optional[ClusterScenario] = None
 
         self._enqueued_pods: set[str] = set()
@@ -225,6 +240,9 @@ class TsScheduler:
                 name: at for name, at in self._released_pods.items() if at >= horizon}
             self._cluster = merge_cluster_state(
                 self._cluster, inventory, released=self._released_pods)
+            self.transfers.set_probe(self._cluster.bandwidth_matrix)
+            if TRANSFER_LEARNING:
+                self.transfers.apply(self._cluster)
             summary = ", ".join(
                 f"{node.node_id}:{node.free_cpu:.2f}cpu/{node.running_tasks}t"
                 for node in self._cluster.nodes)
@@ -606,6 +624,9 @@ class TsScheduler:
                 )
                 self._record_data_placement(wf_id, task_name, node_name,
                                             pod.metadata.name, output_bytes)
+                self._learn_transfer(
+                    pod.metadata.name, node_name, context.get("pulls", {}),
+                    float(metrics.get("transfer_seconds", 0.0) or 0.0))
                 self._dirty = True
             elif pod.status.phase == "Failed":
                 self.observer.record_task_failure(
@@ -651,6 +672,59 @@ class TsScheduler:
             )
 
     # ------------------------------------------------------------------
+    # Transfer learning
+    # ------------------------------------------------------------------
+    def _find_task(self, pod_name: str) -> Optional[TaskInstance]:
+        for workflow in self.queue.admitted_workflows.values():
+            if pod_name in workflow.task_instances:
+                return workflow.task_instances[pod_name]
+        return None
+
+    def _register_pulls(self, pod_name: str, node_name: str) -> Dict[str, Dict]:
+        """Remote inputs of a bound Pod with the pulls sharing each producer."""
+        task = self._find_task(pod_name)
+        if task is None:
+            return {}
+        now = time.time()
+        self._active_pulls = {
+            name: pull for name, pull in self._active_pulls.items()
+            if now - pull[1] <= ACTIVE_PULL_WINDOW_S}
+        remote = {producer: size for producer, size in task.input_bytes_by_node.items()
+                  if producer != node_name and size > 0}
+        pulls = {
+            producer: {"bytes": size, "sharing": 1 + sum(
+                producer in producers for producers, _ in self._active_pulls.values())}
+            for producer, size in remote.items()
+        }
+        if remote:
+            self._active_pulls[pod_name] = (set(remote), now)
+        return pulls
+
+    def _learn_transfer(self, pod_name: str, node_name: str,
+                        pulls: Dict[str, Dict], transfer_seconds: float) -> None:
+        if not pulls:
+            return
+        self._active_pulls.pop(pod_name, None)
+        if not TRANSFER_LEARNING or len(pulls) != 1 or transfer_seconds <= 0:
+            return
+        (producer, pull), = pulls.items()
+        probe = self.transfers.estimate(producer, node_name)
+        observed = self.transfers.observe(
+            producer, node_name, pull["bytes"], transfer_seconds, pull["sharing"])
+        if observed is None:
+            return
+        self.transfers.apply(self._cluster)
+        record = {
+            "producer": producer, "consumer": node_name, "bytes": pull["bytes"],
+            "seconds": transfer_seconds, "sharing": pull["sharing"],
+            "observed_bytes_s": observed, "previous_bytes_s": probe,
+            "learned_bytes_s": self._cluster.bandwidth_matrix[(producer, node_name)],
+            "observations": self.transfers.observations(producer, node_name),
+        }
+        print(f"[XFER] '{pod_name}' {json.dumps(record, sort_keys=True)} "
+              f"at={time.time():.3f}")
+
+    # ------------------------------------------------------------------
     # Bind — called by the engine for each placement (lock already held)
     # ------------------------------------------------------------------
     def bind_pod(self, pod_name: str, node_name: str) -> str:
@@ -685,6 +759,7 @@ class TsScheduler:
                 return BIND_DROP
             return BIND_RETRY
         self._placement_context[pod_name] = context
+        context["pulls"] = self._register_pulls(pod_name, node_name)
         self._pending_pods.pop(pod_name, None)
         self._enqueued_pods.discard(pod_name)
         self._bound_pods.add(pod_name)
@@ -694,11 +769,37 @@ class TsScheduler:
     # ------------------------------------------------------------------
     # Tick loop
     # ------------------------------------------------------------------
+    def _bandwidth_ready(self) -> bool:
+        """True once every worker pair is probed or the wait has expired."""
+        if self._bandwidth_gate_open:
+            return True
+        from services.k8s_cluster import missing_bandwidth_pairs
+        now = time.monotonic()
+        if now - self._bandwidth_checked_at >= BANDWIDTH_RECHECK_S:
+            self._bandwidth_checked_at = now
+            self.refresh_cluster_state()
+        with self._lock:
+            missing = missing_bandwidth_pairs(self._cluster)
+            total = len(self._cluster.nodes) * max(0, len(self._cluster.nodes) - 1)
+        if not missing:
+            print(f"[SCHED] bandwidth ready: {total} worker pairs probed")
+        elif now >= self._bandwidth_deadline:
+            print(f"[SCHED] bandwidth wait expired: {len(missing)}/{total} pairs "
+                  f"unprobed, using slowest measured link for them")
+        else:
+            if not self._bandwidth_wait_logged:
+                print(f"[SCHED] waiting for bandwidth probes: "
+                      f"{len(missing)}/{total} pairs unprobed")
+                self._bandwidth_wait_logged = True
+            return False
+        self._bandwidth_gate_open = True
+        return True
+
     def _tick_loop(self):
         while True:
             try:
-                with self._lock:
-                    if self._cluster is not None:
+                if self._cluster is not None and self._bandwidth_ready():
+                    with self._lock:
                         self.engine.run_tick(self._cluster)
             except Exception as e:
                 print(f"[SCHED] tick error: {e}")

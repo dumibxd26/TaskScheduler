@@ -14,8 +14,10 @@ See ProblemSpecification.md §2.5 and ImplementationArchitecture.md Part VII.
 
 from __future__ import annotations
 
+import statistics
 import threading
-from typing import Dict, Optional, Tuple
+from collections import deque
+from typing import Deque, Dict, Optional, Tuple
 
 from models.cluster import ClusterScenario
 
@@ -69,3 +71,60 @@ class BandwidthCollector:
         """Copy the current matrix into the cluster's bandwidth_matrix."""
         with self._lock:
             cluster.bandwidth_matrix = dict(self._matrix)
+
+
+Link = Tuple[str, str]
+
+
+class TransferModel:
+    """Per-link capacity from probes, refined by completed task transfers.
+
+    An observation is normalized to link capacity (``bytes x sharing /
+    seconds``), the same meaning as a probe rate, so policies that multiply
+    by concurrent pulls do not count the contention twice. The estimate is
+    the probe blended with the median of the most recent observations in
+    seconds-per-byte, trusting observations more as their count grows.
+    """
+
+    def __init__(self, window: int = 20, prior_weight: float = 3.0):
+        self.window = window
+        self.prior_weight = prior_weight
+        self._probe: Dict[Link, float] = {}
+        self._observed: Dict[Link, Deque[float]] = {}
+
+    def set_probe(self, matrix: Dict[Link, float]) -> None:
+        self._probe = dict(matrix)
+
+    def observe(self, producer: str, consumer: str, size_bytes: float,
+                seconds: float, sharing: int = 1) -> Optional[float]:
+        if producer == consumer or size_bytes <= 0 or seconds <= 0:
+            return None
+        capacity = size_bytes * max(1, sharing) / seconds
+        self._observed.setdefault(
+            (producer, consumer), deque(maxlen=self.window)).append(capacity)
+        return capacity
+
+    def observations(self, producer: str, consumer: str) -> int:
+        return len(self._observed.get((producer, consumer), ()))
+
+    def estimate(self, producer: str, consumer: str,
+                 fallback: Optional[float] = None) -> Optional[float]:
+        probe = self._probe.get((producer, consumer), fallback)
+        samples = self._observed.get((producer, consumer))
+        if not samples:
+            return probe
+        median = statistics.median(samples)
+        if probe is None:
+            return median
+        weight = len(samples) / (len(samples) + self.prior_weight)
+        return 1.0 / ((1.0 - weight) / probe + weight / median)
+
+    def apply(self, cluster: ClusterScenario) -> None:
+        """Rebuild the cluster matrix from the probe snapshot plus observations."""
+        matrix = dict(self._probe)
+        for producer, consumer in self._observed:
+            fallback = (min(self._probe.values()) if self._probe
+                        else cluster.default_bandwidth_bytes_per_s)
+            matrix[(producer, consumer)] = self.estimate(
+                producer, consumer, fallback)
+        cluster.bandwidth_matrix = matrix

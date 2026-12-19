@@ -283,6 +283,13 @@ def merge_cluster_state(previous: Optional[ClusterScenario],
     )
 
 
+def missing_bandwidth_pairs(cluster: ClusterScenario) -> List[Tuple[str, str]]:
+    """Ordered worker pairs that have no probe measurement yet."""
+    names = [node.node_id for node in cluster.nodes]
+    return [(source, target) for source in names for target in names
+            if source != target and (source, target) not in cluster.bandwidth_matrix]
+
+
 def poll_cluster_state(preserve_warm: ClusterScenario | None = None) -> ClusterScenario:
     """Compatibility wrapper: poll and merge in one call."""
     cluster = merge_cluster_state(preserve_warm, poll_cluster_inventory())

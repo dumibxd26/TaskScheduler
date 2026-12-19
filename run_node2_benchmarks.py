@@ -162,7 +162,8 @@ def kubernetes(ledger: Ledger, profiles: list[str]) -> None:
                 ledger.run(f"{profile}-rollout-{name}", ["kubectl", "-n", "ts-system", "rollout",
                            "status", f"{kind}/{name}", "--timeout=240s"])
         ledger.run(f"{profile}-trials", [sys.executable, "run_k8s_experiment.py", "--profile", profile,
-                   "--repetitions", "3", "--seed", "2026", "--output", str(output)], output)
+                   "--repetitions", "3", "--seed", "2026", "--transfer-learning", "off",
+                   "--output", str(output)], output)
         ledger.run(f"{profile}-twin", [sys.executable, "kind_twin_predict.py", str(output)],
                    directory / f"{profile}-twin.json")
         ledger.run(f"{profile}-integrity", [sys.executable, "analyze_kind_validation.py",
@@ -199,7 +200,8 @@ def resume_kubernetes(ledger: Ledger, profiles: list[str]) -> None:
                 ledger.run(f"{prefix}-rollout-{name}", ["kubectl", "-n", "ts-system", "rollout",
                            "status", f"{kind}/{name}", "--timeout=240s"])
         trial_arguments = [sys.executable, "run_k8s_experiment.py", "--profile", profile,
-                           "--repetitions", "3", "--seed", "2026", "--output", str(output)]
+                           "--repetitions", "3", "--seed", "2026", "--transfer-learning", "off",
+                           "--output", str(output)]
         if recovering:
             trial_arguments.append("--resume")
         ledger.run(f"{prefix}-trials", trial_arguments, None if recovering else output)

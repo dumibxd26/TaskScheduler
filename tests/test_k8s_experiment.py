@@ -190,6 +190,18 @@ def test_engine_predictions_and_holds_reach_trial_events(capsys):
     assert events["error_lines"] == []
 
 
+def test_transfer_learning_events_are_parsed():
+    log = ("[XFER] 'ts-exp-t001-leaf' {\"consumer\": \"edge\", \"learned_bytes_s\": 5.0, "
+           "\"producer\": \"core\", \"seconds\": 37.0, \"sharing\": 2} at=12.5")
+
+    events = parse_scheduler_events(log, "ts-exp-t001-")
+
+    assert events["transfers"] == [{
+        "pod": "ts-exp-t001-leaf", "at": 12.5, "consumer": "edge",
+        "learned_bytes_s": 5.0, "producer": "core", "seconds": 37.0, "sharing": 2}]
+    assert events["error_lines"] == []
+
+
 def test_scheduler_wide_errors_are_kept_without_a_trial_prefix():
     log = "\n".join([
         "[SCHED] tick error: 'NoneType' object is not subscriptable",

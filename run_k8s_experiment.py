@@ -195,7 +195,7 @@ def task_metrics(log_text):
 def parse_scheduler_events(log_text, prefix):
     """Bind, prediction, hold, and preemption events (cluster-clock epochs) for a trial."""
     binds, preemptions, errors, scheduler_errors, completions = [], [], [], [], []
-    predictions, holds = [], {}
+    predictions, holds, transfers = [], {}, []
     for line in log_text.splitlines():
         if any(marker in line for marker in SCHEDULER_ERROR_MARKERS):
             scheduler_errors.append(line)
@@ -203,15 +203,16 @@ def parse_scheduler_events(log_text, prefix):
             continue
         at = _AT.search(line)
         pod = _POD.search(line)
-        if line.startswith("[PREDICT]") and pod:
+        if line.startswith(("[PREDICT]", "[XFER]")) and pod:
             payload = line[pod.end():].rsplit(" at=", 1)[0].strip()
             try:
                 record = json.loads(payload)
             except json.JSONDecodeError:
                 errors.append(line)
                 continue
-            predictions.append({"pod": pod.group(1),
-                                "at": float(at.group(1)) if at else None, **record})
+            target = predictions if line.startswith("[PREDICT]") else transfers
+            target.append({"pod": pod.group(1),
+                           "at": float(at.group(1)) if at else None, **record})
             continue
         if line.startswith("[DISPATCH] HOLD") and pod:
             reason = line[pod.end():].split(" - ", 1)[-1].rsplit(" at=", 1)[0].strip()
@@ -236,7 +237,8 @@ def parse_scheduler_events(log_text, prefix):
             errors.append(line)
     return {"binds": binds, "preemptions": preemptions, "error_lines": errors,
             "scheduler_errors": scheduler_errors, "completions": completions,
-            "predictions": predictions, "holds": list(holds.values())}
+            "predictions": predictions, "holds": list(holds.values()),
+            "transfers": transfers}
 
 
 class KubernetesExperiment:
@@ -412,7 +414,8 @@ class KubernetesExperiment:
                 return ""
             raise
 
-    def configure_scheduler(self, policy, seed, configmap, profile_path):
+    def configure_scheduler(self, policy, seed, configmap, profile_path,
+                            transfer_learning=True):
         patch = {
             "spec": {
                 "template": {
@@ -430,6 +433,8 @@ class KubernetesExperiment:
                                 {"name": "TS_PROFILE_PATH", "value": profile_path},
                                 {"name": "TS_PROFILE_CONFIGMAP", "value": configmap},
                                 {"name": "TS_PERSIST_INTERVAL_S", "value": "5"},
+                                {"name": "TS_TRANSFER_LEARNING",
+                                 "value": "1" if transfer_learning else "0"},
                             ],
                         }],
                     },
@@ -464,6 +469,7 @@ class KubernetesExperiment:
             "profile_configmap": configmap,
             "profile_path": profile_path,
             "warm_profile_loaded": loaded,
+            "transfer_learning": transfer_learning,
         }
         if policy.startswith("legacy"):
             configuration["legacy_weights"] = asdict(
@@ -743,7 +749,10 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--resume", action="store_true",
                         help="continue a partial output from its saved calibration and trials")
+    parser.add_argument("--transfer-learning", choices=("on", "off"), default="on",
+                        help="let ts-scheduler refine link bandwidth from task transfers")
     args = parser.parse_args()
+    transfer_learning = args.transfer_learning == "on"
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
 
@@ -768,6 +777,9 @@ def main():
         if float(batches.get("priority_delay_s", 0)) != float(
                 document.get("priority_delay_seconds", 0)):
             raise ValueError("resume priority delay differs from the saved protocol")
+        # Outputs written before the switch existed ran without transfer learning.
+        if document.get("transfer_learning", False) != transfer_learning:
+            raise ValueError("resume transfer-learning setting differs from the saved protocol")
         run_id = document["run_id"]
         history = document.setdefault("resume_history", [])
         history.append({
@@ -792,6 +804,7 @@ def main():
             "batches": args.batches,
             "batch_definitions": {name: batches["batches"][name] for name in args.batches},
             "priority_delay_seconds": batches.get("priority_delay_s", 0),
+            "transfer_learning": transfer_learning,
             "templates": templates,
             "schedule": [list(item) for item in schedule],
             "started_at": utc_now(),
@@ -816,7 +829,8 @@ def main():
             configmap = f"ts-profiles-{run_id}-{trial_id}"
             experiment.write_profile_configmap(configmap, warm_profiles)
             scheduler = experiment.configure_scheduler(
-                policy, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json")
+                policy, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json",
+                transfer_learning)
             bodies = batch_bodies(batches, batch, run_id, trial_id, policy)
             started, workflows = run_workflows(
                 experiment, bodies, float(batches.get("priority_delay_s", 0)))

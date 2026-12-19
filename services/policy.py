@@ -49,6 +49,7 @@ if TYPE_CHECKING:  # avoid runtime cycles
     from services.preemption import PreemptionPlanner
     from services.queue_manager import QueueManager, TaskEntry
     from services.scheduler import WorkflowSchedulerRunner
+    from services.transfer_prediction import TransferPlan
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +98,7 @@ class SchedulerState:
     # Pre-sorted task entries (highest effective priority first).
     sorted_tasks: List["TaskEntry"] = field(default_factory=list)
     data_placement: Optional["DataPlacement"] = None
+    transfer_plan: Optional["TransferPlan"] = None
 
 
 class Policy(ABC):
@@ -243,7 +245,8 @@ def estimated_finish(state: SchedulerState, entry: "TaskEntry", node: Node,
         state.data_placement if state.data_placement is not None else DataPlacement())
     return task_finish_time(
         entry.task, tmpl, node, entry.workflow, wf_tmpl,
-        state.profile_store, data_placement, state.cluster, state.now)
+        state.profile_store, data_placement, state.cluster, state.now,
+        transfer_plan=state.transfer_plan)
 
 
 def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
@@ -270,10 +273,17 @@ def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
             action = _register(state, entry, node, tmpl)
             action.score = score
             placed.append(action)
+            if state.transfer_plan is not None and entry.task.input_bytes_by_node:
+                state.transfer_plan.add(
+                    action.task_instance_id, node.node_id, entry.task.input_bytes_by_node,
+                    _get_startup(state.profile_store, entry.task_template_id, node))
         if failed_entry is None:
             actions.place.extend(placed)
             continue
         rollback(state.cluster, placed)
+        if state.transfer_plan is not None:
+            for action in placed:
+                state.transfer_plan.pulls.pop(action.task_instance_id, None)
         if len(unit) == 1 and on_unplaced is not None and on_unplaced(failed_entry):
             continue
         reason = "gang_not_schedulable" if len(unit) > 1 else "no_feasible_node"
@@ -377,22 +387,21 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
         self._recent_flows: List[Tuple[str, str, float, float]] = []
 
     def _bandwidth(self, state: SchedulerState, source: str, target: str) -> float:
+        if state.transfer_plan is not None:
+            return state.transfer_plan.bandwidth(source, target)
         return max(state.cluster.get_bandwidth(source, target), 1.0)
 
-    def _egress_load(self, state: SchedulerState, producer: str,
-                     planned: List[Tuple[str, str]]) -> int:
-        recent = sum(
+    def _egress_load(self, state: SchedulerState, producer: str) -> int:
+        return sum(
             1 for source, _, started, duration in self._recent_flows
             if source == producer and state.now <= started + duration)
-        return recent + sum(1 for source, _ in planned if source == producer)
 
-    def _transfer_s(self, state: SchedulerState, entry: "TaskEntry", node: Node,
-                    planned: List[Tuple[str, str]]) -> float:
+    def _transfer_s(self, state: SchedulerState, entry: "TaskEntry", node: Node) -> float:
         slowest = 0.0
         for producer, size in entry.task.input_bytes_by_node.items():
             if producer == node.node_id or size <= 0:
                 continue
-            sharing = self._egress_load(state, producer, planned) + 1
+            sharing = self._egress_load(state, producer) + 1
             slowest = max(slowest, size * sharing / self._bandwidth(
                 state, producer, node.node_id))
         return slowest
@@ -426,7 +435,6 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
             if state.now <= flow[2] + flow[3] + self.RECENT_FLOW_WINDOW_S]
         units, holds = scheduling_units(state, self.order(state))
         actions.hold.extend(holds)
-        planned: List[Tuple[str, str]] = []
 
         def choose(entry, tmpl, feasible):
             explore = coverage_choice(state, entry, feasible)
@@ -435,25 +443,34 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
             else:
                 scored = []
                 for node in feasible:
-                    own = (
-                        state.now
-                        + _get_startup(state.profile_store, entry.task_template_id, node)
-                        + self._transfer_s(state, entry, node, planned)
-                        + _get_expected_runtime(
-                            state.profile_store, entry.task_template_id, node)
-                    )
+                    if state.transfer_plan is not None:
+                        own = estimated_finish(state, entry, node, tmpl)
+                    else:
+                        own = (
+                            state.now
+                            + _get_startup(state.profile_store, entry.task_template_id, node)
+                            + self._transfer_s(state, entry, node)
+                            + _get_expected_runtime(
+                                state.profile_store, entry.task_template_id, node)
+                        )
                     scored.append((self._lookahead(state, entry, node, own),
                                    node.node_id, node))
                 score, _, node = min(scored, key=lambda item: (item[0], item[1]))
-            for producer, size in entry.task.input_bytes_by_node.items():
-                if producer != node.node_id and size > 0:
-                    planned.append((producer, node.node_id))
-                    self._recent_flows.append((
-                        producer, node.node_id, state.now,
-                        size / self._bandwidth(state, producer, node.node_id)))
+            if state.transfer_plan is None:
+                for producer, size in entry.task.input_bytes_by_node.items():
+                    if producer != node.node_id and size > 0:
+                        self._recent_flows.append((
+                            producer, node.node_id, state.now,
+                            size / self._bandwidth(state, producer, node.node_id)))
             return node, score
 
-        place_units(state, units, choose, actions)
+        for unit in units:
+            # Count each tentative pull once, and discard it if the gang rolls back.
+            before = len(self._recent_flows)
+            placed = len(actions.place)
+            place_units(state, [unit], choose, actions)
+            if len(actions.place) == placed:
+                del self._recent_flows[before:]
         return actions
 
 

@@ -20,10 +20,12 @@ import json
 import math
 import os
 import shutil
+import tempfile
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 
 def _positive_env(name: str, default: float) -> float:
@@ -122,6 +124,34 @@ class StagedInputs:
     transfer_seconds: float = 0.0
     mode: Optional[str] = None
     lines: List[str] = field(default_factory=list)
+    remote_bytes: Dict[str, int] = field(default_factory=dict)
+    transfer_started_at_epoch: Optional[float] = None
+
+    def progress(self, producer: str, count: int, elapsed: float):
+        received = self.remote_bytes.copy()
+        received[producer] = received.get(producer, 0) + count
+        payload = {"received": received, "elapsed_s": self.transfer_seconds + elapsed}
+        print(f"__TS_TRANSFER__={json.dumps(payload)}", flush=True)
+
+
+def _download_input(url: str, destination: str,
+                    progress: Optional[Callable[[int], None]] = None) -> None:
+    # Match the bandwidth probe's read size. Publish only a complete download.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(destination)) as tmp:
+        partial = os.path.join(tmp, "input")
+        with urllib.request.urlopen(url) as response, open(partial, "wb") as output:
+            next_report = time.perf_counter() + 1.0
+            while chunk := response.read(1024 * 1024):
+                output.write(chunk)
+                if progress is not None and time.perf_counter() >= next_report:
+                    progress(output.tell())
+                    next_report = time.perf_counter() + 1.0
+            expected = response.headers.get("Content-Length")
+            if expected is not None and output.tell() != int(expected):
+                raise urllib.error.ContentTooShortError(
+                    f"Received {output.tell()} bytes, expected {expected} from {url}",
+                    (destination, response.headers))
+        os.replace(partial, destination)
 
 
 def stage_parent_inputs(inputs_dir: str,
@@ -157,9 +187,21 @@ def stage_parent_inputs(inputs_dir: str,
             remote = f"{url}/{file_name}"
             line = f"[FETCH] {remote} -> {destination}"
             print(line)
+            producer = os.environ.get(f"{prefix}_NODE", "")
+            if staged.transfer_started_at_epoch is None:
+                staged.transfer_started_at_epoch = time.time()
             started = time.perf_counter()
-            urllib.request.urlretrieve(remote, destination)
-            staged.transfer_seconds += time.perf_counter() - started
+
+            def report(count: int):
+                staged.progress(producer, count, time.perf_counter() - started)
+
+            _download_input(remote, destination, report if producer else None)
+            elapsed = time.perf_counter() - started
+            if producer:
+                size = os.path.getsize(destination)
+                staged.progress(producer, size, elapsed)
+                staged.remote_bytes[producer] = staged.remote_bytes.get(producer, 0) + size
+            staged.transfer_seconds += elapsed
             staged.mode = "remote"
         staged.lines.append(line)
         staged.input_bytes += os.path.getsize(destination)
@@ -189,7 +231,8 @@ class TaskReport:
     def emit(self, output: dict, *, io_bytes_read: int = 0,
              io_bytes_written: int = 0,
              output_bytes_by_field: Optional[Dict[str, int]] = None,
-             transfer_seconds: float = 0.0) -> None:
+             transfer_seconds: float = 0.0,
+             staged: Optional[StagedInputs] = None) -> None:
         runtime = time.perf_counter() - self.started
         print(f"__TS_OUTPUT__={json.dumps(output)}")
         metrics = {
@@ -200,7 +243,10 @@ class TaskReport:
             "io_bytes_read": int(io_bytes_read),
             "io_bytes_written": int(io_bytes_written),
             "output_bytes_by_field": dict(output_bytes_by_field or {}),
-            "transfer_seconds": transfer_seconds,
+            "transfer_seconds": staged.transfer_seconds if staged else transfer_seconds,
             "emulation": self.emulation,
         }
+        if staged and staged.remote_bytes:
+            metrics["remote_bytes"] = sum(staged.remote_bytes.values())
+            metrics["transfer_started_at_epoch"] = staged.transfer_started_at_epoch
         print(f"__TS_METRICS__={json.dumps(metrics)}")

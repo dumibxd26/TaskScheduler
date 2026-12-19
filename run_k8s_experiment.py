@@ -39,6 +39,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream
 
 from services.scheduler import legacy_weights_for_policy
+from services.transfer_prediction import MODES as TRANSFER_MODES
 
 
 GROUP = "ts.io"
@@ -195,10 +196,18 @@ def task_metrics(log_text):
 def parse_scheduler_events(log_text, prefix):
     """Bind and preemption events (with cluster-clock epochs) for a trial."""
     binds, preemptions, errors, scheduler_errors, completions = [], [], [], [], []
+    predictions, updates = [], []
     for line in log_text.splitlines():
         if any(marker in line for marker in SCHEDULER_ERROR_MARKERS):
             scheduler_errors.append(line)
         if prefix not in line:
+            continue
+        if line.startswith(("[PREDICT] ", "[TRANSFER_ETA] ")):
+            marker, payload = line.split(" ", 1)
+            record = json.loads(payload)
+            if record["pod"].startswith(prefix):
+                target = predictions if marker == "[PREDICT]" else updates
+                target.append(record)
             continue
         at = _AT.search(line)
         pod = _POD.search(line)
@@ -215,14 +224,16 @@ def parse_scheduler_events(log_text, prefix):
                                 "line": line})
         if "ERROR" in line or "tick error" in line or "failed" in line.lower():
             errors.append(line)
-    return {"binds": binds, "preemptions": preemptions, "error_lines": errors,
+    return {"binds": binds, "predictions": predictions, "transfer_updates": updates,
+            "preemptions": preemptions, "error_lines": errors,
             "scheduler_errors": scheduler_errors, "completions": completions}
 
 
 class KubernetesExperiment:
-    def __init__(self, namespace, timeout_seconds):
+    def __init__(self, namespace, timeout_seconds, transfer_predictor="off"):
         config.load_kube_config()
         self.namespace = namespace
+        self.transfer_predictor = transfer_predictor
         self.timeout_seconds = timeout_seconds
         self.core = client.CoreV1Api()
         self.apps = client.AppsV1Api()
@@ -406,6 +417,7 @@ class KubernetesExperiment:
                             "name": "scheduler",
                             "env": [
                                 {"name": "TS_POLICY", "value": policy},
+                                {"name": "TS_TRANSFER_PREDICTOR", "value": self.transfer_predictor},
                                 {"name": "TS_RANDOM_SEED", "value": str(seed)},
                                 {"name": "TS_PROFILE_PATH", "value": profile_path},
                                 {"name": "TS_PROFILE_CONFIGMAP", "value": configmap},
@@ -430,7 +442,9 @@ class KubernetesExperiment:
                 pod.metadata.name, SCHEDULER_NAMESPACE)
             loaded = any("Loaded" in line and f"from ConfigMap {configmap}" in line
                          for line in log_text.splitlines())
-            if ("Policy: " in log_text and f"({policy})" in log_text
+            predictor_ready = (self.transfer_predictor == "off" or
+                               f"Transfer predictor: {self.transfer_predictor}" in log_text)
+            if ("Policy: " in log_text and f"({policy})" in log_text and predictor_ready
                     and (loaded or not warm_expected)):
                 break
             time.sleep(1)
@@ -441,6 +455,7 @@ class KubernetesExperiment:
         configuration = {
             "pod": pod.metadata.name,
             "policy": policy,
+            "transfer_predictor": self.transfer_predictor,
             "profile_configmap": configmap,
             "profile_path": profile_path,
             "warm_profile_loaded": loaded,
@@ -567,7 +582,13 @@ class KubernetesExperiment:
         pod = self.wait_for_scheduler()
         logs = self.core.read_namespaced_pod_log(
             pod.metadata.name, SCHEDULER_NAMESPACE)
-        return parse_scheduler_events(logs, prefix)
+        events = parse_scheduler_events(logs, prefix)
+        if self.transfer_predictor != "off":
+            def placements(key):
+                return Counter((e["pod"], e["node"]) for e in events[key])
+            if placements("predictions") != placements("binds"):
+                raise RuntimeError(f"Incomplete transfer predictions for {prefix}")
+        return events
 
     def cluster_metadata(self):
         nodes = []
@@ -677,6 +698,8 @@ def main():
                         choices=SUPPORTED_POLICIES)
     parser.add_argument("--batches", nargs="+", default=["priority", "dag"])
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--transfer-predictor", choices=TRANSFER_MODES, default="off",
+                        help="Record transfer forecasts in shadow mode or use them in placement")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--namespace", default="default")
     parser.add_argument("--timeout-seconds", type=float, default=900)
@@ -692,7 +715,7 @@ def main():
         if batch not in batches["batches"]:
             parser.error(f"unknown batch {batch!r}")
     run_id = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
-    experiment = KubernetesExperiment(args.namespace, args.timeout_seconds)
+    experiment = KubernetesExperiment(args.namespace, args.timeout_seconds, args.transfer_predictor)
     templates = experiment.apply_tasktemplates(args.templates)
     experiment.clean_experiment_objects()
     experiment.refresh_bandwidth()
@@ -705,6 +728,7 @@ def main():
         "seed": args.seed,
         "repetitions": args.repetitions,
         "policies": args.policies,
+        "transfer_predictor": args.transfer_predictor,
         "batches": args.batches,
         "batch_definitions": {name: batches["batches"][name] for name in args.batches},
         "priority_delay_seconds": batches.get("priority_delay_s", 0),

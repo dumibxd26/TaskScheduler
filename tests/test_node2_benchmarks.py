@@ -8,8 +8,10 @@ from run_node2_benchmarks import Ledger, local
 from analyze_node2_results import elapsed, numeric_caps
 
 
-def test_warm_trial_waits_past_policy_banner(monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_warm_trial_waits_past_policy_banner(monkeypatch, mode):
     experiment = object.__new__(KubernetesExperiment)
+    experiment.transfer_predictor = mode
     experiment.apps = Mock()
     experiment.core = Mock()
     experiment.namespace = "default"
@@ -17,12 +19,18 @@ def test_warm_trial_waits_past_policy_banner(monkeypatch):
         data={"profiles": '{"profiles": {"cpu": {}}}'})
     experiment.wait_for_scheduler = Mock(return_value=SimpleNamespace(metadata=SimpleNamespace(name="pod")))
     banner = "[SCHED] Policy: HEFT (heft)\n"
-    experiment.core.read_namespaced_pod_log.side_effect = [
-        banner, banner + "[SCHED] Loaded 1 profile(s) from ConfigMap warm-trial\n"]
+    ready = banner + "[SCHED] Loaded 1 profile(s) from ConfigMap warm-trial\n"
+    logs = [banner, ready]
+    if mode == "shadow":
+        logs.append(ready + "[SCHED] Transfer predictor: shadow\n")
+    experiment.core.read_namespaced_pod_log.side_effect = logs
     monkeypatch.setattr("run_k8s_experiment.time.sleep", lambda _: None)
     result = experiment.configure_scheduler("heft", 2026, "warm-trial", "/data/warm.json")
     assert result["warm_profile_loaded"] is True
-    assert experiment.core.read_namespaced_pod_log.call_count == 2
+    assert experiment.core.read_namespaced_pod_log.call_count == len(logs)
+    patch = experiment.apps.patch_namespaced_deployment.call_args.args[2]
+    env = patch["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {"name": "TS_TRANSFER_PREDICTOR", "value": mode} in env
 
 
 def test_local_suite_vectors_match_retained_protocol(tmp_path):

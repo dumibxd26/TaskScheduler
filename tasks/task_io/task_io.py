@@ -72,7 +72,7 @@ def main() -> None:
         io_bytes_read=physical_bytes + staged.input_bytes,
         io_bytes_written=physical_bytes,
         output_bytes_by_field={"generated_file_path": physical_bytes},
-        transfer_seconds=staged.transfer_seconds,
+        staged=staged,
     )
 
 

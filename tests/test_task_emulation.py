@@ -1,14 +1,17 @@
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 import pytest
 import yaml
 
-from tasks.emulation import EmulationConfig, NodeSpeed, emulated_count
+from tasks.emulation import EmulationConfig, NodeSpeed, emulated_count, stage_parent_inputs
 
 
 ROOT = Path(__file__).parents[1]
@@ -167,6 +170,68 @@ def test_consumer_stages_a_co_located_parent_file(tmp_path, monkeypatch):
     assert staged.mode == "local"
     assert staged.input_bytes == 4096
     assert staged.lines[0].startswith("[LOCAL] ")
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_remote_staging_streams_complete_payload_only(tmp_path, monkeypatch, truncated):
+    payload = b"a" * (1024 * 1024) + b"last block"
+    reads = []
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(payload))}
+
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url: Response(
+        payload[:-1] if truncated else payload))
+    monkeypatch.setenv("generated_file_path", "input.dat")
+    monkeypatch.setenv("TS_PARENT_SOURCE_FILESERVER_URL", "http://producer:8080/test")
+    destination = tmp_path / "ts_parent_source-input.dat"
+    if truncated:
+        destination.write_bytes(b"previous")
+        with pytest.raises(urllib.error.ContentTooShortError):
+            stage_parent_inputs(str(tmp_path))
+        assert destination.read_bytes() == b"previous"
+    else:
+        staged = stage_parent_inputs(str(tmp_path))
+        assert staged.mode == "remote"
+        assert staged.input_bytes == len(payload)
+        assert destination.read_bytes() == payload
+        assert reads[0] == 1024 * 1024
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_download_reports_progress_before_completion_and_counts_only_remote_bytes(
+        tmp_path, monkeypatch, capsys):
+    from tasks import emulation
+
+    now = [0.0]
+    block = 1024 * 1024
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(2 * block)}
+
+        def read(self, size=-1):
+            now[0] += 1.1
+            return super().read(size)
+
+    monkeypatch.setattr(emulation.time, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url: Response(b"x" * (2 * block)))
+    monkeypatch.setenv("generated_file_path", "input.dat")
+    monkeypatch.setenv("TS_PARENT_SOURCE_FILESERVER_URL", "http://unused")
+    monkeypatch.setenv("TS_PARENT_SOURCE_NODE", "source")
+    report = emulation.TaskReport("io")
+    staged = stage_parent_inputs(str(tmp_path))
+    report.emit({}, staged=staged, io_bytes_read=staged.input_bytes + 123)
+
+    output = capsys.readouterr().out
+    first = _payload(output, "__TS_TRANSFER__=")
+    metrics = _payload(output, "__TS_METRICS__=")
+    assert first["received"] == {"source": block}
+    assert 0 < first["elapsed_s"] < metrics["transfer_seconds"]
+    assert metrics["remote_bytes"] == 2 * block
 
 
 def test_kind_templates_use_real_size_work_and_one_slot_each():

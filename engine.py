@@ -1,3 +1,4 @@
+import json
 import time
 from typing import Callable, Optional
 
@@ -9,6 +10,8 @@ from services.policy import (
 )
 from services.data_placement import DataPlacement
 from services.dag_metrics import compute_upward_ranks
+from services.ect import _get_expected_runtime, _get_startup
+from services.transfer_prediction import TransferPredictor
 from models.enums import TaskState, WorkflowState
 
 # Results a bind callback may return for one placement.
@@ -38,7 +41,8 @@ class SchedulerEngine:
                  preempt_task: Optional[Callable[[str], bool]] = None,
                  bind_task: Optional[Callable[[str, str], str]] = None,
                  resolve_dependencies: bool = True,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 transfer_predictor: Optional[TransferPredictor] = None):
         self.queue = queue_manager
         self.resolver = resolver
         self.runner = runner
@@ -49,6 +53,7 @@ class SchedulerEngine:
         self.bind_task = bind_task
         self.resolve_dependencies = resolve_dependencies
         self.clock = clock
+        self.transfer_predictor = transfer_predictor
 
     def run_tick(self, cluster_scenario):
         """
@@ -94,14 +99,18 @@ class SchedulerEngine:
 
         # 4. Build state and delegate to the policy.
         sorted_tasks = self.queue.get_sorted_tasks()
+        now = self.clock()
+        predictor = self.transfer_predictor
+        plan = predictor.begin(cluster_scenario, now) if predictor else None
         state = SchedulerState(
             cluster=cluster_scenario,
             queue=self.queue,
             profile_store=self.runner.profile_store,
             workflow_templates=self.templates,
-            now=self.clock(),
+            now=now,
             sorted_tasks=sorted_tasks,
             data_placement=self.data_placement,
+            transfer_plan=plan if predictor and predictor.mode == "on" else None,
         )
         actions: ActionSet = self.policy.decide(state)
 
@@ -123,6 +132,8 @@ class SchedulerEngine:
             if self.preempt_task is not None and not self.preempt_task(
                     victim.task_instance_id):
                 continue
+            if predictor:
+                predictor.discard(victim.task_instance_id)
             node = nodes_by_id.get(victim_node)
             if node is not None:
                 node.unregister_task(victim.task_instance_id)
@@ -175,4 +186,44 @@ class SchedulerEngine:
                   f"({prio}) - {hold.reason}")
 
         self.queue.remove_tasks(dispatched | dropped)
+        if predictor and dispatched:
+            self._record_predictions(predictor, state, actions, dispatched,
+                                     entry_by_id, nodes_by_id)
         return actions
+
+    @staticmethod
+    def _record_predictions(predictor, state, actions, dispatched, entries, nodes):
+        # Use the whole successful batch, not the order in which binds returned.
+        records = []
+        for action in actions.place:
+            pod = action.task_instance_id
+            if pod not in dispatched:
+                continue
+            entry = entries[pod]
+            node = nodes[action.node_id]
+            startup = _get_startup(state.profile_store, entry.task_template_id, node)
+            predictor.bind(pod, node.node_id, entry.task.input_bytes_by_node, startup)
+            records.append((action, entry, node, startup))
+        plan = predictor.plan
+        durations = plan.durations()
+        for action, entry, node, startup in records:
+            pod = action.task_instance_id
+            action.transfer_seconds = durations.get(pod, 0.0)
+            runtime = _get_expected_runtime(state.profile_store, entry.task_template_id, node)
+            inputs = [
+                {"producer": src, "bytes": size,
+                 "bandwidth_bytes_s": state.cluster.get_bandwidth(src, node.node_id),
+                 "estimated_bytes_s": plan.bandwidth(src, node.node_id),
+                 "samples": len(predictor.history.get((src, node.node_id), ()))}
+                for src, size in entry.task.input_bytes_by_node.items()
+                if src != node.node_id and size > 0
+            ]
+            prediction = {
+                "pod": pod, "node": node.node_id, "template": entry.task_template_id,
+                "workflow": entry.workflow.workflow_instance_id, "decided_at": state.now,
+                "mode": predictor.mode, "inputs": inputs, "startup_s": startup,
+                "runtime_s": runtime, "shared_transfer_s": action.transfer_seconds,
+                "transfer_s": sum(i["bytes"] / i["bandwidth_bytes_s"] for i in inputs),
+                "finish_at": state.now + startup + action.transfer_seconds + runtime,
+            }
+            print(f"[PREDICT] {json.dumps(prediction)}")

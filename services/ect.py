@@ -22,6 +22,7 @@ from models.workload import (
 )
 from models.profile_store import ProfileStore
 from services.data_placement import DataPlacement
+from services.transfer_prediction import TransferPlan
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +148,8 @@ def task_finish_time(task: TaskInstance, tmpl: TaskTemplate,
                      store: ProfileStore, dp: DataPlacement,
                      cluster: ClusterScenario,
                      now: float,
-                     occupancy: Optional[Dict[str, float]] = None) -> float:
+                     occupancy: Optional[Dict[str, float]] = None,
+                     transfer_plan: Optional[TransferPlan] = None) -> float:
     """
     Predicted wall-clock time at which ``task`` finishes if placed on ``node``
     now. ``occupancy`` is a per-node "earliest free at" map the planner has
@@ -156,7 +158,11 @@ def task_finish_time(task: TaskInstance, tmpl: TaskTemplate,
     occ = occupancy or {}
     t_ready = max(now, occ.get(node.node_id, now))
     startup = _get_startup(store, task.task_template_id, node)
-    xfer = transfer_seconds(task, tmpl, node, wf, wf_tmpl, dp, {}, cluster)
+    if transfer_plan is not None and task.input_bytes_by_node:
+        xfer = transfer_plan.estimate(task.task_instance_id, node.node_id,
+                                      task.input_bytes_by_node, t_ready - now + startup)
+    else:
+        xfer = transfer_seconds(task, tmpl, node, wf, wf_tmpl, dp, {}, cluster)
     runtime = _get_expected_runtime(store, task.task_template_id, node)
     return t_ready + startup + xfer + runtime
 

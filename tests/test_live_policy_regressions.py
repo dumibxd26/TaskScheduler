@@ -2,6 +2,7 @@
 
 import pytest
 
+from engine import BIND_OK, BIND_RETRY, SchedulerEngine
 from models.cluster import ClusterScenario, Node
 from models.enums import NodeType, PriorityClass, TaskClass, WorkflowClass
 from models.profile_store import ProfileStore
@@ -25,6 +26,8 @@ from services.policy import (
 from services.preemption import PreemptionPlanner
 from services.queue_manager import QueueManager, TaskEntry
 from services.scheduler import PlacementAlgorithm, WorkflowSchedulerRunner
+from services.transfer_prediction import TransferPredictor
+from services.workflow_manager import ReadinessResolver
 
 
 def node(node_id, cpu=2.0, node_type=NodeType.GENERAL):
@@ -274,6 +277,94 @@ def test_near_completion_threshold_is_configurable():
     assert planner._is_near_completion(RunningVictim("v", remaining=30.0))
     assert not PreemptionPlanner()._is_near_completion(
         RunningVictim("v", remaining=30.0))
+
+
+@pytest.mark.parametrize("policy_name", ["heft-ra", "heft-ra-cap"])
+def test_live_heft_ra_counts_each_committed_pull_once(policy_name):
+    store = ProfileStore()
+    warm(store, "leaf", "receiver", runtime=2.0)
+    policy = build_policy(policy_name)
+    specs = [(f"leaf-{i}", "wf", "leaf", PriorityClass.BATCH, 1, None, None, i)
+             for i in range(4)]
+    for now, entries, expected in [(1000.0, specs[:3], [1, 2, 3]),
+                                   (1000.5, specs[3:], [4])]:
+        state = build_state(store, [node("receiver", cpu=4)], entries, now=now)
+        for entry in state.sorted_tasks:
+            entry.task.input_bytes_by_node = {"source": 100 * 1024 * 1024}
+        actions = policy.decide(state)
+        assert [a.score - now - 3 for a in actions.place] == expected
+
+
+def test_live_heft_ra_rolled_back_gang_leaves_no_transfer():
+    store = ProfileStore()
+    warm(store, "leaf", "receiver", runtime=2.0)
+    state = build_state(store, [node("receiver", cpu=1)], [
+        ("a", "wf", "a", PriorityClass.BATCH, 3, "gang", 2, 0),
+        ("b", "wf", "b", PriorityClass.BATCH, 2, "gang", 2, 1),
+        ("c", "wf", "leaf", PriorityClass.BATCH, 1, None, None, 2),
+    ])
+    for entry in state.sorted_tasks:
+        entry.task.input_bytes_by_node = {"source": 100 * 1024 * 1024}
+    actions = build_policy("heft-ra-cap").decide(state)
+    assert [(a.task_instance_id, a.score) for a in actions.place] == [
+        ("c", state.now + 1 + 2 + 1)]
+
+
+@pytest.mark.parametrize("policy", ["eft", "heft", "heft-ra-cap", "adaptive-no-preempt"])
+def test_predictor_can_avoid_a_busy_link_without_changing_shadow_placement(policy):
+    def placements(mode):
+        store = ProfileStore()
+        warm(store, "leaf", "remote", runtime=1, startup=0)
+        warm(store, "leaf", "local", runtime=16, startup=0)
+        state = build_state(store, [node("local"), node("remote")], [
+            ("leaf", "wf", "leaf", PriorityClass.BATCH, 1, None, None, 0)])
+        state.queue.task_entries = state.sorted_tasks
+        state.sorted_tasks[0].task.input_bytes_by_node = {"local": 100}
+        state.cluster.bandwidth_matrix = {("local", "remote"): 10}
+        predictor = TransferPredictor(mode)
+        predictor.begin(state.cluster, state.now)
+        predictor.bind("existing", "remote", {"local": 100}, 0)
+        runner = WorkflowSchedulerRunner(store, PlacementAlgorithm(store))
+        engine = SchedulerEngine(
+            state.queue, ReadinessResolver(), runner, state.workflow_templates,
+            policy=build_policy(policy), transfer_predictor=predictor,
+            resolve_dependencies=False, clock=lambda: state.now)
+        action, = engine.run_tick(state.cluster).place
+        return action.node_id, action.transfer_seconds
+
+    assert placements("shadow") == ("remote", 20)
+    assert placements("on") == ("local", 0)
+
+
+def test_forecast_reprices_first_pull_and_excludes_failed_gang_and_bind(capsys):
+    from run_k8s_experiment import parse_scheduler_events
+
+    store = ProfileStore()
+    warm(store, "leaf", "worker", runtime=2, startup=0)
+    state = build_state(store, [node("worker", cpu=3)], [
+        ("pod-first", "wf", "leaf", PriorityClass.BATCH, 5, None, None, 1),
+        *[(f"g{i}", "wf", f"g{i}", PriorityClass.BATCH, 4, "gang", 3, i)
+          for i in range(3)],
+        ("pod-second", "wf", "leaf", PriorityClass.BATCH, 3, None, None, 2),
+        ("pod-failed", "wf", "leaf", PriorityClass.BATCH, 2, None, None, 3),
+    ])
+    state.queue.task_entries = state.sorted_tasks
+    state.cluster.bandwidth_matrix = {("source", "worker"): 10}
+    for entry in state.sorted_tasks:
+        entry.task.input_bytes_by_node = {"source": 100}
+    predictor = TransferPredictor("on")
+    engine = SchedulerEngine(
+        state.queue, ReadinessResolver(), WorkflowSchedulerRunner(store, PlacementAlgorithm(store)),
+        state.workflow_templates, policy=build_policy("heft-ra-cap"),
+        bind_task=lambda pod, node: BIND_RETRY if pod == "pod-failed" else BIND_OK,
+        resolve_dependencies=False, clock=lambda: state.now, transfer_predictor=predictor)
+
+    actions = engine.run_tick(state.cluster)
+    assert actions.place[1].score == state.now + 20 + 2
+    assert set(predictor.tracked) == {"pod-first", "pod-second"}
+    records = parse_scheduler_events(capsys.readouterr().out, "pod-")["predictions"]
+    assert [(p["pod"], p["shared_transfer_s"], p["transfer_s"]) for p in records] == [
+        ("pod-first", 20, 10), ("pod-second", 20, 10)]
 
 
 @pytest.mark.parametrize("child_template_known", [True, False])

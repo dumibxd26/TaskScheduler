@@ -368,6 +368,46 @@ Live policy names: `kube-default`, `legacy-v1`, `legacy-tuned`, `eft`,
 `heft`, `heft-ra`, `heft-ra-cap`, `adaptive`, `adaptive-no-preempt`, `calibrate`
 (`legacy` is an alias of `legacy-v1`).
 
+### Transfer prediction
+
+Rebuild and load the control-plane and task images before enabling the
+predictor. Set `TS_TRANSFER_PREDICTOR` on `ts-scheduler` before a run:
+
+| Mode | Behaviour |
+|---|---|
+| `off` (default) | Original policy scoring, no scheduler progress polling. |
+| `shadow` | Record predictions for actual placements without feeding them into policy scores. |
+| `on` | Also use the estimates for EFT, HEFT, HEFT-RA, HEFT-RA-cap and Adaptive placement. |
+
+This estimates task costs, **not** which workflow policy will win. A candidate
+sees earlier reservations; the logged `[PREDICT]` estimate includes all
+successful binds in that tick. Remote inputs share sending and receiving
+capacity. The model advances to each startup or transfer completion, then
+redistributes bandwidth. Future arrivals are unknown.
+
+The task images report cumulative remote bytes about once per second while
+data is arriving. The scheduler reads recent Pod logs outside the scheduling
+lock and records `[TRANSFER_ETA]` revisions separately. Short copies may have
+no intermediate reading. Fresh rates from concurrent copies are aggregated;
+without them the scheduler uses directed probes and the last 20 successful
+single-source observations per link. Overlapping observations form one busy
+period. History survives inventory refreshes but resets on scheduler restart
+so benchmark trials do not train each other.
+
+On a dedicated validation cluster, pass `--transfer-predictor shadow` to
+`run_k8s_experiment.py` first. To score one or more saved experiment files:
+
+```powershell
+python analyze_transfer_predictions.py results\shadow.json
+```
+
+`isolated` uses the unshared probe; `logged` uses the recorded estimate;
+`batch_replay` replays fixed placements using only probes and information
+known at each tick. `revised` scores the first progress update at or beyond
+half the bytes, when available. Compare its sample count separately. Errors
+are relative to measured download time, excluding startup and computation.
+The report requires one binding per task; it does not pair retries by name.
+
 A physical two-host path is provided by `make k3s-server`, `make k3s-agent`
 and `make verify-cluster` (see `scripts/`); it has not been used for the
 retained evidence.

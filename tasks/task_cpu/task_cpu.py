@@ -88,7 +88,7 @@ def main() -> None:
     report.emit(
         {"status": "workflow_complete", "final_hash": state["digest"]},
         io_bytes_read=staged.input_bytes,
-        transfer_seconds=staged.transfer_seconds,
+        staged=staged,
     )
 
 

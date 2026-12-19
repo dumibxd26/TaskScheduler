@@ -83,7 +83,7 @@ def main() -> None:
     report.emit(
         {"processed_array_size": logical_memory_mib},
         io_bytes_read=staged.input_bytes,
-        transfer_seconds=staged.transfer_seconds,
+        staged=staged,
     )
 
 

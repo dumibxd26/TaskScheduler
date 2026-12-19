@@ -15,6 +15,7 @@ from models.workload import TaskInstance, WorkflowInstance
 from services.data_placement import DataPlacement
 from services.observer import ExecutionObserver
 from services.queue_manager import QueueManager
+from services.transfer_prediction import TransferPredictor
 
 
 def test_completion_releases_capacity_and_updates_original_task():
@@ -189,3 +190,34 @@ def test_pod_policy_fields_build_matching_workflow_model():
     assert task.input_bytes_by_node == {"node-io": 4096}
     assert template.cpu_request == 2
     assert template.memory_request == 2048
+
+
+def test_progress_poll_handles_malformed_logs_and_completion_during_read(monkeypatch, capsys):
+    from run_k8s_experiment import parse_scheduler_events
+
+    scheduler = TsScheduler.__new__(TsScheduler)
+    scheduler._lock = RLock()
+    scheduler.transfer_predictor = model = TransferPredictor("on")
+    scheduler._cluster = cluster = ClusterScenario("t", "", "", bandwidth_matrix={("a", "b"): 10})
+    model.begin(cluster, 100)
+    for pod in ("invalid", "completed", "active"):
+        model.bind(pod, "b", {"a": 100}, 0)
+
+    def read_log(name, **kwargs):
+        assert not scheduler._lock._is_owned()
+        if name == "invalid":
+            return '__TS_TRANSFER__={"received": [100], "elapsed_s": 1}'
+        if name == "completed":
+            model.discard(name)
+        return '__TS_TRANSFER__={"received": {"a": 25}, "elapsed_s": 2}'
+
+    monkeypatch.setattr("controlplane.scheduler.main.time.time", lambda: 102)
+    scheduler.core = SimpleNamespace(read_namespaced_pod_log=read_log)
+    scheduler._poll_transfers()
+    assert model.plan.pulls["active"].remaining == {"a": 75}
+    assert "completed" not in model.plan.pulls
+    assert set(model.progress) == {"active"}
+    events = parse_scheduler_events(capsys.readouterr().out, "active")
+    assert events["predictions"] == []
+    assert events["transfer_updates"] == [{
+        "pod": "active", "at": 102, "received": {"a": 25}, "elapsed_s": 2, "remaining_s": 15}]

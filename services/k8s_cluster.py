@@ -17,6 +17,7 @@ lock:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -168,8 +169,9 @@ def poll_cluster_inventory(v1: client.CoreV1Api | None = None) -> ClusterInvento
                 mib_s = float(raw_mib_s)
             except (TypeError, ValueError):
                 continue
-            if peer and mib_s > 0:
-                target[peer] = mib_s * 1024 * 1024
+            bytes_s = mib_s * 1024 * 1024
+            if peer and math.isfinite(bytes_s) and bytes_s > 0:
+                target[peer] = bytes_s
         cached_images = {
             name
             for image in (item.status.images or [])

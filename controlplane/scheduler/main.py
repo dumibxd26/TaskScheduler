@@ -27,6 +27,7 @@ from typing import Dict, Optional
 
 from kubernetes import client, config, watch
 from kubernetes.client.rest import ApiException
+from urllib3.exceptions import HTTPError
 
 from engine import BIND_DROP, BIND_OK, BIND_RETRY, SchedulerEngine
 from models.cluster import ClusterScenario
@@ -42,6 +43,7 @@ from services.policy import build_policy
 from services.quantities import cpu_cores, memory_mib
 from services.queue_manager import QueueManager
 from services.scheduler import PlacementAlgorithm, WorkflowSchedulerRunner
+from services.transfer_prediction import TransferPredictor
 from services.workflow_manager import ReadinessResolver
 
 
@@ -90,6 +92,8 @@ def _parse_mem_mi(raw) -> float:
 
 
 class TsScheduler:
+    transfer_predictor: Optional[TransferPredictor] = None
+
     def __init__(self):
         try:
             config.load_incluster_config()
@@ -116,6 +120,10 @@ class TsScheduler:
         self.policy = build_policy(runner=self.runner, seed=self.seed)
         self.policy_label = (os.environ.get("TS_POLICY") or "legacy").lower()
         print(f"[SCHED] Policy: {self.policy.name()} ({self.policy_label})")
+        mode = os.environ.get("TS_TRANSFER_PREDICTOR", "off").lower()
+        if mode != "off":
+            self.transfer_predictor = TransferPredictor(mode)
+        print(f"[SCHED] Transfer predictor: {mode}")
 
         self.engine = SchedulerEngine(
             queue_manager=self.queue,
@@ -127,6 +135,7 @@ class TsScheduler:
             preempt_task=self.preempt_pod,
             bind_task=self.bind_pod,
             resolve_dependencies=False,
+            transfer_predictor=self.transfer_predictor,
         )
 
         self._lock = threading.RLock()
@@ -476,11 +485,65 @@ class TsScheduler:
     def _forget_pod(self, pod_name: str):
         """Drop a deleted Pending Pod from the queue (cleanup or preemption)."""
         with self._lock:
+            if self.transfer_predictor:
+                self.transfer_predictor.discard(pod_name)
             if pod_name not in self._pending_pods:
                 return
             self._pending_pods.pop(pod_name, None)
             self._enqueued_pods.discard(pod_name)
             self.queue.remove_tasks({pod_name})
+
+    def _poll_transfers(self):
+        predictor = self.transfer_predictor
+        if predictor is None:
+            return
+        with self._lock:
+            pending = list(predictor.tracked.items())
+        updates = []
+        for pod, reservation in pending:
+            try:
+                log = self.core.read_namespaced_pod_log(
+                    name=pod, namespace=NAMESPACE, tail_lines=8, _request_timeout=(1, 2))
+                marker = "__TS_TRANSFER__="
+                latest = next((line[len(marker):] for line in reversed(log.splitlines())
+                               if line.startswith(marker)), None)
+                if latest is None:
+                    continue
+                updates.append((pod, reservation, json.loads(latest)))
+            except ApiException as exc:
+                if exc.status not in (400, 404):  # container not started or already removed
+                    print(f"[SCHED] transfer log unavailable for {pod}: {exc.reason}")
+            except (HTTPError, OSError, ValueError) as exc:
+                print(f"[SCHED] transfer progress unavailable for {pod}: {exc}")
+        if not updates:
+            return
+        with self._lock:
+            now = time.time()
+            changed = []
+            for pod, reservation, event in updates:
+                # A completion or retry can race the log read.
+                if predictor.tracked.get(pod) is not reservation:
+                    continue
+                try:
+                    if predictor.update(pod, event["received"], event["elapsed_s"], now):
+                        changed.append(pod)
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    print(f"[SCHED] invalid transfer progress for {pod}: {exc}")
+            if changed and self._cluster is not None:
+                plan = predictor.begin(self._cluster, now)
+                remaining = plan.durations()
+                for pod in changed:
+                    progress = predictor.progress[pod]
+                    update = {
+                        "pod": pod, "at": now, "received": progress.received,
+                        "elapsed_s": progress.elapsed, "remaining_s": remaining[pod],
+                    }
+                    print(f"[TRANSFER_ETA] {json.dumps(update)}")
+
+    def _transfer_loop(self):
+        while True:
+            self._poll_transfers()
+            time.sleep(1)
 
     # ------------------------------------------------------------------
     # Completion watch — feed observations back to ProfileStore
@@ -560,6 +623,8 @@ class TsScheduler:
         }
 
         with self._lock:
+            if self.transfer_predictor:
+                self.transfer_predictor.discard(pod.metadata.name)
             node_type = None
             temperature_at_end = None
             if self._cluster:
@@ -589,6 +654,8 @@ class TsScheduler:
                   f"(runtime={runtime:.3f}s, startup={startup:.2f}s) "
                   f"at={time.time():.3f}")
             if pod.status.phase == "Succeeded" and node_type is not None:
+                if self.transfer_predictor:
+                    self.transfer_predictor.observe(task.input_bytes_by_node, node_name, metrics)
                 self.observer.record_task_completion(
                     task=task,
                     actual_runtime=runtime,
@@ -714,6 +781,8 @@ class TsScheduler:
         threading.Thread(target=self._watch_pods, daemon=True).start()
         threading.Thread(target=self._watch_completions, daemon=True).start()
         threading.Thread(target=self._cluster_refresh_loop, daemon=True).start()
+        if self.transfer_predictor:
+            threading.Thread(target=self._transfer_loop, daemon=True).start()
         threading.Thread(target=self._persist_loop, daemon=True).start()
         self._tick_loop()
 

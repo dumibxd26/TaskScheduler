@@ -1,0 +1,12 @@
+{{- if .Values.taskTemplates.enabled }}
+{{- range $doc := splitList "\n---\n" (.Files.Get "files/tasktemplates.yaml" | replace "\r\n" "\n") }}
+{{- $task := fromYaml $doc }}
+{{- $_ := set $task.metadata "namespace" $.Values.workloadNamespace }}
+{{- $_ := set $task.spec "imagePullPolicy" $.Values.taskTemplates.pullPolicy }}
+{{- if $.Values.registry }}
+{{- $_ := set $task.spec "image" (printf "%s/%s" (trimSuffix "/" $.Values.registry) $task.spec.image) }}
+{{- end }}
+---
+{{ toYaml $task }}
+{{- end }}
+{{- end }}

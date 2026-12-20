@@ -55,7 +55,7 @@ def k8s_pod(name, node, *, scheduler="ts-scheduler", namespace="default",
 def fake_api(nodes, pods=()):
     return SimpleNamespace(
         list_node=lambda: SimpleNamespace(items=list(nodes)),
-        list_pod_for_all_namespaces=lambda: SimpleNamespace(items=list(pods)),
+        list_pod_for_all_namespaces=lambda **kwargs: SimpleNamespace(items=list(pods)),
     )
 
 

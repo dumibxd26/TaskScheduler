@@ -188,6 +188,12 @@ def test_workflow_policy_fields_are_forwarded_to_task_pod():
     assert pod.metadata.annotations["ts.scheduler/workflow_class"] == "BURST"
     assert pod.metadata.annotations["ts.scheduler/preemptable"] == "false"
 
+    workflow.update_priority({"metadata": {"generation": 2}, "spec": {"priority": "BATCH"}})
+    workflow.update_priority({"metadata": {"generation": 1}, "spec": {"priority": "CRITICAL"}})
+    retry = controller._build_pod(workflow, workflow.tasks["task-1"], template, {})
+    assert retry.metadata.annotations["ts.scheduler/priority"] == "BATCH"
+    assert pod.metadata.annotations["ts.scheduler/priority"] == "CRITICAL"
+
 
 def test_logical_resources_are_separate_from_physical_emulation_envelope():
     workflow = _WorkflowState({

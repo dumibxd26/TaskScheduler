@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TaskScheduler · Workflows</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script type="module" src="/static/dashboard.js"></script>
+</head>
+<body>
+  <header><strong><span>◆</span> TaskScheduler</strong><small id="identity"></small>
+    <button id="logout" hidden>Disconnect</button>
+  </header>
+  <main>
+    <aside id="notice" role="status" hidden></aside>
+    <form id="login" class="card">
+      <small>WORKFLOW CONSOLE</small>
+      <h1>Connect to your cluster</h1>
+      <p>Use a dashboard token, not a Kubernetes credential. It stays in memory until you disconnect or reload.</p>
+      <label>Access token<input required type="password" id="token" autocomplete="off"></label>
+      <button class="primary">Connect</button>
+    </form>
+    <div id="workspace" hidden>
+      <nav>
+        <button data-page="runs">Workflows</button>
+        <button data-page="compose">Composer</button>
+        <button data-page="network">Network</button>
+        <button data-page="history">History</button>
+        <small id="freshness"></small>
+        <button id="refresh">Refresh</button>
+      </nav>
+      <section id="runs">
+        <div class="layout">
+          <div class="card">
+            <div class="row"><h2>Runs</h2><button id="new" class="primary">+ New</button></div>
+            <label>Find a run<input id="filter" type="search" placeholder="Name, state or priority"></label>
+            <div id="workflows"></div>
+          </div>
+          <article class="card">
+            <p id="empty">Select a workflow or open the composer to create one.</p>
+            <div id="run" hidden>
+              <div class="row"><h2 id="title"></h2><button id="copy">Copy to composer</button></div>
+              <p id="progress"></p>
+              <progress id="bar"></progress>
+              <div class="row" data-write>
+                <button id="pause"></button>
+                <button id="delete" class="danger">Cancel &amp; delete</button>
+              </div>
+              <form id="settings" class="row" data-write>
+                <label>Priority<select id="priority"></select></label>
+                <label>Weight<input type="number" id="weight" min="1" max="100" required></label>
+                <label>Deadline (s)<input type="number" id="deadline" min="1" placeholder="Unset"></label>
+                <button class="primary">Apply</button>
+              </form>
+              <p id="hint" data-write>Pause stops new work; running pods continue. Deadlines count from submission.</p>
+              <div id="live-graph" class="canvas"></div>
+              <div id="tasks" class="scroll"></div>
+              <div class="row">
+                <h3>Placement decisions</h3>
+                <button id="decisions">Inspect scheduler</button>
+              </div>
+              <div id="explain"></div>
+              <div id="output" hidden>
+                <div class="row"><h3 id="output-title"></h3>
+                  <button id="save-output">Save JSON</button><button id="artifact" hidden>Download file</button>
+                </div>
+                <pre id="body"></pre>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+      <section id="compose" hidden>
+        <div class="card">
+          <div class="row">
+            <h2>Workflow composer</h2>
+            <button id="clear">Blank draft</button>
+            <button id="sample">Load pipeline</button>
+            <button id="export">Export YAML</button>
+            <button id="submit" class="primary" data-write>Submit workflow</button>
+          </div>
+          <div class="row">
+            <label>Workflow name<input id="draft-name" maxlength="63" placeholder="nightly-build"></label>
+            <label>Priority<select id="draft-priority"></select></label>
+            <label>Class<select id="draft-class"></select></label>
+            <label>Weight<input type="number" id="draft-weight" min="1" max="100"></label>
+            <label>Deadline (s)<input type="number" id="draft-deadline" min="1" placeholder="Unset"></label>
+            <label>Retries<input type="number" id="retries" min="0" max="10"></label>
+            <label><input type="checkbox" id="paused"> Start paused</label>
+            <label>Optional workflow input (64 MiB)<input type="file" id="binary-input"></label>
+          </div>
+          <div class="layout">
+            <div>
+              <form id="add">
+                <label>Task name<input id="task" required maxlength="63" placeholder="stage-1"></label>
+                <label>Installed template<select id="template" required></select></label>
+                <p id="template-info"></p>
+                <button>+ Add task</button>
+              </form>
+              <div id="inspector" hidden>
+                <div class="row"><h3 id="selected"></h3><button id="remove" class="danger">Remove task</button></div>
+                <div id="parents"></div>
+                <form id="link">
+                  <label>Upstream task<select id="parent" required></select></label>
+                  <label>Dependency<select id="kind"><option>DATA</option><option>EXECUTION</option></select></label>
+                  <label>Output fields<input id="fields" placeholder="field_a, field_b"></label>
+                  <button>+ Connect</button>
+                </form>
+              </div>
+            </div>
+            <div>
+              <p>Select a task to edit incoming connections. Solid lines carry data; dashed lines enforce order.</p>
+              <div id="draft-graph" class="canvas"></div>
+            </div>
+          </div>
+          <hr>
+          <div class="row">
+            <h3>YAML / JSON</h3>
+            <input type="file" id="upload" accept=".yaml,.yml,.json" aria-label="Import workflow">
+            <button id="serialize">Graph → YAML</button>
+            <button id="import">Validate &amp; load → graph</button>
+          </div>
+          <p>Submit and export use the graph. Load edited text first; loading replaces the current draft.</p>
+          <textarea id="source" rows="13" spellcheck="false" aria-label="Workflow source"></textarea>
+        </div>
+      </section>
+      <section id="network" class="card" hidden>
+        <h2>Worker links</h2>
+        <p>Last published probe speed in MiB/s, from row to column. A dash means no measurement.</p>
+        <div id="matrix" class="scroll"></div>
+      </section>
+      <section id="history" class="card" hidden>
+        <h2>Run history</h2>
+        <p>Retained Workflow objects in this namespace. Durations include queue time.</p>
+        <div id="analytics"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

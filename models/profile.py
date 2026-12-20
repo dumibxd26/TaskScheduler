@@ -16,6 +16,40 @@ EMA_ALPHA = 0.3
 MIN_OBSERVATIONS_PER_NODE = 3
 
 
+@dataclass(frozen=True)
+class Estimate:
+    """Rolling median, empirical spread and a support score, not a probability."""
+    value: float
+    samples: int
+    uncertainty: Optional[float]
+    confidence: float
+    drifting: bool
+
+
+def estimate_recent(values: List[float], default: float) -> Estimate:
+    """Adapt to a sustained shift, not a single slow completion."""
+    depth = MIN_OBSERVATIONS_PER_NODE
+    if not values:
+        return Estimate(default, 0, None, 0.0, False)
+    drifting = False
+    if len(values) >= 2 * depth:
+        baseline = median(values[:-depth])
+        recent = values[-depth:]
+        if (all(v > 1.3 * baseline for v in recent)
+                or all(v < 0.7 * baseline for v in recent)):
+            drifting = True
+            values = recent
+    n = len(values)
+    center = median(values)
+    spread = pstdev(values) if n >= 2 else None
+    confidence = n / (n + depth)
+    if spread:
+        confidence *= center / (center + spread)
+    if drifting:
+        confidence *= 0.5
+    return Estimate(center, n, spread, confidence, drifting)
+
+
 @dataclass
 class Observation:
     """A single recorded execution of a task on a specific node."""
@@ -39,6 +73,9 @@ class Observation:
     # Wall-clock seconds spent fetching remote inputs (initContainer, Channel B).
     # 0.0 when no transfer was needed (Channel C / no DATA parent on other node).
     transfer_seconds: float = 0.0
+    # None means the image cache state at placement was not recorded.
+    image_warm: Optional[bool] = None
+    image_name: str = ""
 
 
 @dataclass

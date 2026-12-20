@@ -1,0 +1,37 @@
+# Each task occupies one native/custom slot. No emulated sleeps or speed scaling.
+apiVersion: ts.io/v1
+kind: TaskTemplate
+metadata: {name: analytics-ingest}
+spec:
+  image: ts-task-analytics:v1
+  imagePullPolicy: IfNotPresent
+  taskClass: IO_BOUND
+  cpuRequest: "500m"
+  memoryRequest: "256Mi"
+  compatibleNodeTypes: [GENERAL, CPU_OPT, MEM_OPT, IO_OPT]
+  env: {TS_STAGE: ingest, TS_ROWS: "1000000"}
+  expectedOutputBytes: 12000000
+---
+apiVersion: ts.io/v1
+kind: TaskTemplate
+metadata: {name: analytics-aggregate}
+spec:
+  image: ts-task-analytics:v1
+  imagePullPolicy: IfNotPresent
+  taskClass: MEMORY_BOUND
+  cpuRequest: "500m"
+  memoryRequest: "256Mi"
+  compatibleNodeTypes: [GENERAL, CPU_OPT, MEM_OPT, IO_OPT]
+  env: {TS_STAGE: aggregate, TS_ROWS: "1000000"}
+---
+apiVersion: ts.io/v1
+kind: TaskTemplate
+metadata: {name: analytics-archive}
+spec:
+  image: ts-task-analytics:v1
+  imagePullPolicy: IfNotPresent
+  taskClass: CPU_BOUND
+  cpuRequest: "500m"
+  memoryRequest: "256Mi"
+  compatibleNodeTypes: [GENERAL, CPU_OPT, MEM_OPT, IO_OPT]
+  env: {TS_STAGE: archive, TS_ROWS: "1000000"}

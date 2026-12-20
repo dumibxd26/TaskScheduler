@@ -9,8 +9,9 @@ PROFILE_STORE_SCHEMA_VERSION = 2
 
 
 class ProfileStore:
-    def __init__(self):
+    def __init__(self, *, contextual_predictions: bool = False):
         self.profiles: dict[str, TaskProfile] = {}
+        self.contextual_predictions = contextual_predictions
 
     def get_profile(self, task_template_id: str) -> Optional[TaskProfile]:
         return self.profiles.get(task_template_id)
@@ -73,7 +74,9 @@ class ProfileStore:
                            output_bytes_by_field: Optional[Dict[str, int]] = None,
                            temperature_at_start: Optional[float] = None,
                            temperature_at_end: Optional[float] = None,
-                           transfer_seconds: float = 0.0):
+                           transfer_seconds: float = 0.0,
+                           image_warm: Optional[bool] = None,
+                           image_name: str = ""):
         """Records a runtime observation for a (task, node) pair and recomputes rankings.
 
         Phase 0 keeps the public signature backward-compatible: every caller
@@ -104,6 +107,8 @@ class ProfileStore:
             temperature_at_start=temperature_at_start,
             temperature_at_end=temperature_at_end,
             transfer_seconds=transfer_seconds,
+            image_warm=image_warm,
+            image_name=image_name,
             timestamp=time.time(),
         ))
 
@@ -207,6 +212,8 @@ class ProfileStore:
                             "t_e": o.temperature_at_end,
                             "xfer": o.transfer_seconds,
                             "ts": o.timestamp,
+                            **({"image_warm": o.image_warm, "image_name": o.image_name}
+                               if o.image_warm is not None else {}),
                         }
                         for o in nm.observations
                     ],
@@ -267,6 +274,8 @@ class ProfileStore:
                         temperature_at_end=o.get("t_e"),
                         transfer_seconds=float(o.get("xfer", 0.0)),
                         timestamp=o.get("ts", 0.0),
+                        image_warm=o.get("image_warm"),
+                        image_name=o.get("image_name", ""),
                     ))
                 # Replaying observations rebuilds an EMA from scratch; the
                 # persisted value is authoritative for drift detection.

@@ -15,6 +15,7 @@ exercise the real network path.
 
 import hashlib
 import os
+from pathlib import Path
 
 from tasks.emulation import (
     TaskReport,
@@ -72,8 +73,23 @@ def main() -> None:
         print(f"Starting CPU task on {report.speed.node or '?'} "
               f"(speed={report.speed_factor:g}): logical_iterations="
               f"{logical_iterations}, physical_iterations={physical_iterations}")
-        for index in range(physical_iterations):
+        checkpoint_dir = os.environ.get("TS_CHECKPOINT_DIR")
+        first = 0
+        if checkpoint_dir:
+            directory = Path(checkpoint_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            checkpoint = directory / f"hashes-{physical_iterations}"
+            if checkpoint.exists():
+                first = int(checkpoint.read_text())
+                if not 0 <= first < physical_iterations:
+                    raise ValueError("Invalid saved CPU iteration")
+            report.emulation["resumed_iterations"] = first
+        for index in range(first, physical_iterations):
             state["digest"] = hashlib.sha256(str(index).encode()).hexdigest()
+            if checkpoint_dir and (index + 1) % 100000 == 0 and index + 1 < physical_iterations:
+                pending = checkpoint.with_suffix(".tmp")
+                pending.write_text(str(index + 1))
+                pending.replace(checkpoint)
         state["index"] = physical_iterations
         report.emulation.update({
             "logical_cpu_iterations": logical_iterations,

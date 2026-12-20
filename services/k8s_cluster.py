@@ -18,6 +18,7 @@ lock:
 from __future__ import annotations
 
 import math
+import json
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -81,6 +82,7 @@ class NodeInventory:
     cpu_temperature: Optional[float]
     bandwidth_from: Dict[str, float] = field(default_factory=dict)
     bandwidth_to: Dict[str, float] = field(default_factory=dict)
+    calibration: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -141,6 +143,11 @@ def poll_cluster_inventory(v1: client.CoreV1Api | None = None) -> ClusterInvento
         node_type_name = labels.get("node-type")
         if node_type_name is None:
             continue
+        conditions = getattr(item.status, "conditions", None) or []
+        if any(c.type == "Ready" and c.status != "True" for c in conditions):
+            continue
+        if getattr(getattr(item, "spec", None), "unschedulable", False):
+            continue
         total_cpu = float(labels.get("ts.capacity/cpu", "1"))
         total_memory = float(labels.get("ts.capacity/memory", "1024"))
         allocatable = item.status.allocatable or {}
@@ -178,6 +185,13 @@ def poll_cluster_inventory(v1: client.CoreV1Api | None = None) -> ClusterInvento
             for name in (image.names or [])
             if "@sha256:" not in name
         }
+        try:
+            calibration = json.loads(annotations.get("ts.io/bw-calibration", "{}"))
+            if not isinstance(calibration, dict):
+                raise ValueError("expected an object")
+        except (TypeError, ValueError) as exc:
+            print(f"[CLUSTER] Invalid calibration on {item.metadata.name}: {exc}")
+            calibration = {}
         nodes.append(NodeInventory(
             name=item.metadata.name,
             node_type=_NODE_TYPE_MAP.get(node_type_name, NodeType.GENERAL),
@@ -192,10 +206,13 @@ def poll_cluster_inventory(v1: client.CoreV1Api | None = None) -> ClusterInvento
             cpu_temperature=cpu_temperature,
             bandwidth_from=bandwidth_from,
             bandwidth_to=bandwidth_to,
+            calibration=calibration,
         ))
+    active = v1.list_pod_for_all_namespaces(
+        field_selector="status.phase!=Succeeded,status.phase!=Failed")
     pods = [
         reservation for reservation in (
-            _pod_reservation(pod) for pod in v1.list_pod_for_all_namespaces().items)
+            _pod_reservation(pod) for pod in active.items)
         if reservation is not None
     ]
     return ClusterInventory(nodes=nodes, pods=pods)

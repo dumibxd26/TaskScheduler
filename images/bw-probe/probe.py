@@ -1,10 +1,7 @@
 """
-ts-bw-probe — every TS_PROBE_INTERVAL_S, curl the 100 MB _probe.bin file
-from every other node's ts-fileserver and publish the measured bandwidth as
-a Kubernetes Event + a node annotation ``ts.io/bw-from-<peer>``.
-
-The scheduler's BandwidthCollector (services/bandwidth.py) consumes these
-annotations to refine its bandwidth EMAs, which feed back into ECT.
+Publish directed peer-to-self download rates as ``ts.io/bw-from-<peer>``.
+Optionally collect smaller Range requests on first contact with each peer
+for a transfer setup + throughput estimate (``ts.io/bw-calibration``).
 """
 
 from __future__ import annotations
@@ -12,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import threading
 import time
 import urllib.request
 from typing import Dict, List
@@ -32,6 +28,15 @@ PROBE_PORT = int(os.environ.get("TS_FILESERVER_PORT", "8080"))
 PROBE_PATH = os.environ.get("TS_PROBE_PATH", "/_probe.bin")
 PROBE_BYTES = int(os.environ.get("TS_PROBE_BYTES", str(100 * 1024 * 1024)))
 TIMEOUT_S = float(os.environ.get("TS_PROBE_TIMEOUT_S", "60"))
+MIB = 1024 * 1024
+
+
+def _probe_sizes(raw: str) -> list[int]:
+    """Extra initial sizes; always retain the regular full-file probe."""
+    sizes = {int(s.strip()) * MIB for s in raw.split(",") if s.strip()}
+    if len(sizes) > 8 or any(s <= 0 or s > PROBE_BYTES for s in sizes):
+        raise ValueError("TS_PROBE_SIZES_MIB needs up to eight positive sizes within the probe file")
+    return sorted(sizes - {PROBE_BYTES})
 
 
 def _load_k8s():
@@ -59,14 +64,18 @@ def _list_peer_nodes(core: client.CoreV1Api) -> List[Dict[str, str]]:
     return out
 
 
-def _measure_bw(peer_ip: str) -> float:
-    """Curl the probe file from a peer and return MB/s, or 0.0 on error."""
+def _measure_bw(peer_ip: str, size_bytes: int | None = None) -> float:
+    """Fetch the probe file or a prefix and return MiB/s, or 0.0 on error."""
     url = f"http://{peer_ip}:{PROBE_PORT}{PROBE_PATH}"
-    t0 = time.time()
+    t0 = time.perf_counter()
     bytes_read = 0
     try:
         req = urllib.request.Request(url)
+        if size_bytes is not None:
+            req.add_header("Range", f"bytes=0-{size_bytes - 1}")
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            if size_bytes is not None and resp.status != 206:
+                return 0.0
             while True:
                 chunk = resp.read(1 << 20)  # 1 MiB
                 if not chunk:
@@ -75,14 +84,14 @@ def _measure_bw(peer_ip: str) -> float:
     except Exception as e:
         print(f"[BW] {peer_ip}: probe failed: {e}")
         return 0.0
-    dt = time.time() - t0
-    if dt <= 0 or bytes_read <= 0:
+    dt = time.perf_counter() - t0
+    if dt <= 0 or bytes_read != (size_bytes or PROBE_BYTES):
         return 0.0
-    mbps = (bytes_read / (1024 * 1024)) / dt
-    return mbps
+    return (bytes_read / MIB) / dt
 
 
-def _annotate_self(core: client.CoreV1Api, results: Dict[str, float]):
+def _annotate_self(core: client.CoreV1Api, results: Dict[str, float],
+                   calibration: dict | None = None):
     """Publish peer-to-self download rates on the self Node."""
     annotations = {
         f"ts.io/bw-from-{peer}": f"{mbps:.2f}"
@@ -91,6 +100,8 @@ def _annotate_self(core: client.CoreV1Api, results: Dict[str, float]):
     for peer in results:
         annotations[f"ts.io/bw-to-{peer}"] = None
     annotations["ts.io/bw-last-probed-at"] = str(int(time.time()))
+    annotations["ts.io/bw-calibration"] = (
+        json.dumps(calibration, separators=(",", ":")) if calibration else None)
     body = {"metadata": {"annotations": annotations}}
     try:
         core.patch_node(name=SELF_NODE, body=body)
@@ -98,7 +109,27 @@ def _annotate_self(core: client.CoreV1Api, results: Dict[str, float]):
         print(f"[BW] node annotation patch failed: {e.reason}")
 
 
+def _probe_round(peers: list[dict], sizes: list[int], calibration: dict) -> dict[str, float]:
+    results = {}
+    for p in peers:
+        peer, ip = p["name"], p["ip"]
+        points = []
+        if sizes and peer not in calibration:
+            for size in sizes:
+                rate = _measure_bw(ip, size)
+                if rate > 0:
+                    points.append([size, size / MIB / rate])
+        mbps = _measure_bw(ip)
+        if points and mbps > 0:
+            calibration[peer] = points + [[PROBE_BYTES, PROBE_BYTES / MIB / mbps]]
+        results[peer] = mbps
+        print(f"[BW] {peer} -> {SELF_NODE}: {mbps:.2f} MiB/s")
+    return results
+
+
 def main():
+    sizes = _probe_sizes(os.environ.get("TS_PROBE_SIZES_MIB", ""))
+    calibration = {}
     print(f"[BW] ts-bw-probe started on node={SELF_NODE} interval={INTERVAL_S}s "
           f"stagger={STAGGER_S}s")
     _load_k8s()
@@ -118,13 +149,9 @@ def main():
                 print(f"[BW] waiting {start - now:.0f}s for this node's probe slot")
                 time.sleep(start - now)
             peers = _list_peer_nodes(core)
-            results: Dict[str, float] = {}
-            for p in peers:
-                mbps = _measure_bw(p["ip"])
-                results[p["name"]] = mbps
-                print(f"[BW] {SELF_NODE} -> {p['name']}: {mbps:.2f} MB/s")
+            results = _probe_round(peers, sizes, calibration)
             if results:
-                _annotate_self(core, results)
+                _annotate_self(core, results, calibration if sizes else None)
         except Exception as e:
             print(f"[BW] probe iteration failed: {e}")
         time.sleep(INTERVAL_S)

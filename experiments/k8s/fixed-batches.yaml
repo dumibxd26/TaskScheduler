@@ -1,0 +1,44 @@
+schema_version: 1
+batches:
+  analytics:
+    description: Concurrent ingestion, daily transaction reconciliation and archival.
+    workflows:
+      - name: reporting
+        priority: BATCH
+        workflow_class: PIPELINE
+        weight: 2
+        deadlineSeconds: 40
+        tasks: &pipeline
+          - {name: generate, template: analytics-ingest}
+          - name: daily-balances
+            template: analytics-aggregate
+            dependsOn: [{parent: generate, dependencyType: DATA, dataFields: [generated_file_path]}]
+          - name: archive
+            template: analytics-archive
+            dependsOn: [{parent: generate, dependencyType: DATA, dataFields: [generated_file_path]}]
+      - name: audit
+        priority: BATCH
+        deadlineSeconds: 60
+        tasks: *pipeline
+  dynamic-priority:
+    description: Promote a background pipeline and demote its competitor during ingestion.
+    workflows:
+      - name: reporting
+        priority: BEST_EFFORT
+        deadlineSeconds: 40
+        tasks: *pipeline
+      - name: audit
+        priority: REAL_TIME_HIGH
+        deadlineSeconds: 60
+        tasks: *pipeline
+      - name: backlog
+        priority: BATCH
+        deadlineSeconds: 90
+        tasks:
+          - {name: shard-a, template: analytics-ingest}
+          - {name: shard-b, template: analytics-ingest}
+          - {name: shard-c, template: analytics-ingest}
+          - {name: shard-d, template: analytics-ingest}
+    priority_changes:
+      - {at_s: 2, workflow: reporting, priority: CRITICAL}
+      - {at_s: 2, workflow: audit, priority: BEST_EFFORT}

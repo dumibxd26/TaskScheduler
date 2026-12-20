@@ -25,6 +25,7 @@ Available policies (``TS_POLICY``):
 ``adaptive``                priority/fairness + rank order, ECT with UCB,
                             failure and thermal terms, priority preemption
 ``adaptive-no-preempt``     Adaptive without preemption (ablation)
+``workflow-rr``             priority tiers, round robin, per-workflow placement
 ``kube-default``            kube-scheduler default scoring plugins
 ``calibrate``               least-sampled node for each template (warm-up)
 """
@@ -35,12 +36,13 @@ import os
 import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from models.cluster import ClusterScenario, Node
 from models.enums import PriorityClass, TaskState
 from models.workload import TaskTemplate, WorkflowTemplate
-from services.ect import _get_expected_runtime, _get_startup
+from services.ect import _get_expected_runtime, _get_startup, prediction_diagnostics
 
 if TYPE_CHECKING:  # avoid runtime cycles
     from models.profile_store import ProfileStore
@@ -105,12 +107,17 @@ class SchedulerState:
 class Policy(ABC):
     """Pluggable scheduling brain. One per scheduler instance."""
 
+    age_background = False
+
     @abstractmethod
     def decide(self, state: SchedulerState) -> ActionSet:
         """Given full state, return the action set for this tick."""
 
     def name(self) -> str:
         return self.__class__.__name__
+
+    def binding_result(self, action: PlaceAction, succeeded: bool) -> None:
+        """Commit policy bookkeeping only after the engine attempts a binding."""
 
 
 POLICY_ENV_VAR = "TS_POLICY"
@@ -262,7 +269,7 @@ def placement_prediction(state: SchedulerState, entry: "TaskEntry", tmpl: TaskTe
         state.data_placement if state.data_placement is not None else DataPlacement())
 
     def estimate(candidate: Node) -> Dict[str, Any]:
-        startup = _get_startup(state.profile_store, entry.task_template_id, candidate)
+        startup = _get_startup(state.profile_store, entry.task_template_id, candidate, tmpl.image_name)
         transfer = transfer_seconds(
             entry.task, tmpl, candidate, entry.workflow, wf_tmpl,
             data_placement, {}, state.cluster)
@@ -275,6 +282,9 @@ def placement_prediction(state: SchedulerState, entry: "TaskEntry", tmpl: TaskTe
     profile = state.profile_store.get_profile(entry.task_template_id)
     observed = profile.metrics_by_node.get(node.node_id) if profile else None
     chosen = estimate(node)
+    if state.profile_store.contextual_predictions:
+        chosen["context"] = prediction_diagnostics(
+            state.profile_store, entry.task_template_id, node, tmpl.image_name)
     del chosen["node"]
     return {
         **chosen,
@@ -298,7 +308,8 @@ def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
                 choose: Callable[["TaskEntry", TaskTemplate, List[Node]],
                                  Optional[Tuple[Node, float] | Tuple[Node, float, Dict[str, Any]]]],
                 actions: ActionSet,
-                on_unplaced: Optional[Callable[["TaskEntry"], bool]] = None) -> None:
+                on_unplaced: Optional[Callable[["TaskEntry"], bool]] = None,
+                egress: Optional[ResourceAwareHEFTPolicy] = None) -> None:
     """Place units in order with all-or-nothing gang semantics.
 
     ``choose`` returns ``(node, score)``, ``(node, score, detail)`` or None.
@@ -325,11 +336,16 @@ def place_units(state: SchedulerState, units: Sequence[Sequence["TaskEntry"]],
             if state.transfer_plan is not None and entry.task.input_bytes_by_node:
                 state.transfer_plan.add(
                     action.task_instance_id, node.node_id, entry.task.input_bytes_by_node,
-                    _get_startup(state.profile_store, entry.task_template_id, node))
+                    _get_startup(state.profile_store, entry.task_template_id, node, tmpl.image_name))
+            elif egress is not None and state.transfer_plan is None:
+                egress.reserve_inputs(state, entry, node)
         if failed_entry is None:
             actions.place.extend(placed)
             continue
         rollback(state.cluster, placed)
+        if egress:
+            for action in placed:
+                egress.binding_result(action, False)
         if state.transfer_plan is not None:
             for action in placed:
                 state.transfer_plan.pulls.pop(action.task_instance_id, None)
@@ -378,29 +394,43 @@ class LegacyEightFactorPolicy(Policy):
 # EFT / HEFT
 # ---------------------------------------------------------------------------
 
-class EFTPolicy(Policy):
+class ScoredPolicy(Policy):
+    """Task order and node selection can also be used for a single workflow."""
+
+    @abstractmethod
+    def order(self, state: SchedulerState) -> List["TaskEntry"]:
+        """Return the policy's preferred task order."""
+
+    @abstractmethod
+    def score(self, state: SchedulerState, entry: "TaskEntry", node: Node,
+              tmpl: TaskTemplate) -> float:
+        """Lower is better."""
+
+    def choose(self, state: SchedulerState, entry: "TaskEntry", tmpl: TaskTemplate,
+               feasible: List[Node]) -> Tuple[Node, float, Dict[str, Any]]:
+        explore = coverage_choice(state, entry, feasible)
+        if explore is not None:
+            return explore, 0.0, {"coverage_exploration": True}
+        score, _, node = min(
+            (self.score(state, entry, node, tmpl), node.node_id, node) for node in feasible)
+        return node, score, {}
+
+
+class EFTPolicy(ScoredPolicy):
     """FIFO list scheduling with minimum learned estimated finish time."""
 
     def order(self, state: SchedulerState) -> List["TaskEntry"]:
         return sorted(state.sorted_tasks, key=lambda entry: entry.enqueue_time)
+
+    def score(self, state, entry, node, tmpl):
+        return estimated_finish(state, entry, node, tmpl)
 
     def decide(self, state: SchedulerState) -> ActionSet:
         actions = ActionSet()
         units, holds = scheduling_units(state, self.order(state))
         actions.hold.extend(holds)
 
-        def choose(entry, tmpl, feasible):
-            explore = coverage_choice(state, entry, feasible)
-            if explore is not None:
-                return explore, 0.0, {"coverage_exploration": True}
-            scored = [
-                (estimated_finish(state, entry, node, tmpl), node.node_id, node)
-                for node in feasible
-            ]
-            score, _, node = min(scored, key=lambda item: (item[0], item[1]))
-            return node, score
-
-        place_units(state, units, choose, actions)
+        place_units(state, units, partial(self.choose, state), actions)
         return actions
 
 
@@ -432,7 +462,7 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
     RECENT_FLOW_WINDOW_S = 20.0
 
     def __init__(self):
-        # (producer node, consumer node, start time, expected seconds)
+        # (task ID, producer node, start time, expected seconds)
         self._recent_flows: List[Tuple[str, str, float, float]] = []
 
     def _bandwidth(self, state: SchedulerState, source: str, target: str) -> float:
@@ -442,7 +472,7 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
 
     def _egress_load(self, state: SchedulerState, producer: str) -> int:
         return sum(
-            1 for source, _, started, duration in self._recent_flows
+            1 for _, source, started, duration in self._recent_flows
             if source == producer and state.now <= started + duration)
 
     def _transfer_s(self, state: SchedulerState, entry: "TaskEntry", node: Node) -> float:
@@ -477,51 +507,44 @@ class ResourceAwareHEFTPolicy(HEFTPolicy):
                 latest = max(latest, own_finish + best)
         return latest
 
-    def decide(self, state: SchedulerState) -> ActionSet:
-        actions = ActionSet()
+    def begin_tick(self, state: SchedulerState) -> None:
         self._recent_flows = [
             flow for flow in self._recent_flows
             if state.now <= flow[2] + flow[3] + self.RECENT_FLOW_WINDOW_S]
+
+    def reserve_inputs(self, state: SchedulerState, entry: "TaskEntry", node: Node) -> None:
+        for producer, size in entry.task.input_bytes_by_node.items():
+            if producer != node.node_id and size > 0:
+                self._recent_flows.append((
+                    entry.task.task_instance_id, producer, state.now,
+                    size / self._bandwidth(state, producer, node.node_id)))
+
+    def binding_result(self, action: PlaceAction, succeeded: bool) -> None:
+        if not succeeded:
+            self._recent_flows = [flow for flow in self._recent_flows
+                                  if flow[0] != action.task_instance_id]
+
+    def score(self, state, entry, node, tmpl):
+        if state.transfer_plan is not None:
+            own = estimated_finish(state, entry, node, tmpl)
+        else:
+            own = (state.now + _get_startup(state.profile_store, entry.task_template_id, node, tmpl.image_name)
+                   + self._transfer_s(state, entry, node)
+                   + _get_expected_runtime(state.profile_store, entry.task_template_id, node))
+        return self._lookahead(state, entry, node, own)
+
+    def choose(self, state, entry, tmpl, feasible):
+        node, score, detail = super().choose(state, entry, tmpl, feasible)
+        detail.setdefault("coverage_exploration", False)
+        if state.transfer_plan is None:
+            detail["shared_transfer_s"] = self._transfer_s(state, entry, node)
+        return node, score, detail
+
+    def decide(self, state: SchedulerState) -> ActionSet:
+        self.begin_tick(state)
         units, holds = scheduling_units(state, self.order(state))
-        actions.hold.extend(holds)
-
-        def choose(entry, tmpl, feasible):
-            explore = coverage_choice(state, entry, feasible)
-            if explore is not None:
-                node, score = explore, 0.0
-            else:
-                scored = []
-                for node in feasible:
-                    if state.transfer_plan is not None:
-                        own = estimated_finish(state, entry, node, tmpl)
-                    else:
-                        own = (
-                            state.now
-                            + _get_startup(state.profile_store, entry.task_template_id, node)
-                            + self._transfer_s(state, entry, node)
-                            + _get_expected_runtime(
-                                state.profile_store, entry.task_template_id, node)
-                        )
-                    scored.append((self._lookahead(state, entry, node, own),
-                                   node.node_id, node))
-                score, _, node = min(scored, key=lambda item: (item[0], item[1]))
-            detail: Dict[str, Any] = {"coverage_exploration": explore is not None}
-            if state.transfer_plan is None:
-                detail["shared_transfer_s"] = self._transfer_s(state, entry, node)
-                for producer, size in entry.task.input_bytes_by_node.items():
-                    if producer != node.node_id and size > 0:
-                        self._recent_flows.append((
-                            producer, node.node_id, state.now,
-                            size / self._bandwidth(state, producer, node.node_id)))
-            return node, score, detail
-
-        for unit in units:
-            # Count each tentative pull once, and discard it if the gang rolls back.
-            before = len(self._recent_flows)
-            placed = len(actions.place)
-            place_units(state, [unit], choose, actions)
-            if len(actions.place) == placed:
-                del self._recent_flows[before:]
+        actions = ActionSet(hold=holds)
+        place_units(state, units, partial(self.choose, state), actions, egress=self)
         return actions
 
 
@@ -614,7 +637,7 @@ def _known_template(state: SchedulerState,
 # Adaptive (the project's composite policy)
 # ---------------------------------------------------------------------------
 
-class AdaptivePolicy(Policy):
+class AdaptivePolicy(ScoredPolicy):
     """Priority/fairness-ordered ECT scheduler with UCB, risk and preemption."""
 
     def __init__(self, *,
@@ -673,17 +696,6 @@ class AdaptivePolicy(Policy):
         units, holds = scheduling_units(state, ordered)
         actions.hold.extend(holds)
 
-        def choose(entry, tmpl, feasible):
-            explore = coverage_choice(state, entry, feasible)
-            if explore is not None:
-                return explore, 0.0, {"coverage_exploration": True}
-            scored = [
-                (self.score(state, entry, node, tmpl), node.node_id, node)
-                for node in feasible
-            ]
-            score, _, node = min(scored, key=lambda item: (item[0], item[1]))
-            return node, score
-
         def on_unplaced(entry) -> bool:
             if self._preemption is None:
                 return False
@@ -697,7 +709,7 @@ class AdaptivePolicy(Policy):
                 entry.task.task_instance_id, "awaiting_preemption"))
             return True
 
-        place_units(state, units, choose, actions, on_unplaced)
+        place_units(state, units, partial(self.choose, state), actions, on_unplaced)
 
         if self._defrag:
             held_ids = {hold.task_instance_id for hold in actions.hold}
@@ -824,7 +836,8 @@ class CalibrationPolicy(Policy):
 LIVE_POLICIES = (
     "legacy", "legacy-v1", "legacy-tuned", "eft", "heft", "heft-ra",
     "heft-ra-cap", "adaptive", "adaptive-no-preempt", "kube-default",
-    "calibrate",
+    "calibrate", "workflow-rr", "fwps", "fwps-shadow", "ibws", "adaptive-cost",
+    "peft", "adaptive-ra-cap", "tows", "iamp", "fapr", "iadcs",
 )
 
 
@@ -836,6 +849,15 @@ def build_policy(name: Optional[str] = None, *,
     """Construct the policy named by ``name`` (or by ``$TS_POLICY``)."""
     selected = (name or os.environ.get(POLICY_ENV_VAR) or DEFAULT_POLICY).lower()
     selected = selected.replace("_", "-")
+    if selected in ("peft", "adaptive-ra-cap", "tows", "iamp", "fapr", "iadcs"):
+        from services.research_policy import EXPERIMENTAL
+        return EXPERIMENTAL[selected]()
+    if selected in ("fwps", "fwps-shadow", "ibws"):
+        from services.fwps import ForecastPolicy
+        return ForecastPolicy.configured(selected)
+    if selected == "workflow-rr":
+        from services.workflow_policy import WorkflowRoundRobinPolicy
+        return WorkflowRoundRobinPolicy.from_env()
     if selected in ("legacy", "legacy-v1", "legacy-tuned",
                     "legacy-eight-factor", "eight-factor"):
         if runner is None:
@@ -843,10 +865,10 @@ def build_policy(name: Optional[str] = None, *,
         from services.scheduler import legacy_weights_for_policy
         runner.algorithm.weights = legacy_weights_for_policy(selected)
         return LegacyEightFactorPolicy(runner=runner)
-    if selected in ("adaptive", "adaptive-ect", "ect"):
+    if selected in ("adaptive", "adaptive-ect", "ect", "adaptive-cost"):
         if preemption_planner is None:
             from services.preemption import PreemptionPlanner
-            preemption_planner = PreemptionPlanner()
+            preemption_planner = PreemptionPlanner(cost_aware=selected == "adaptive-cost")
         if defrag_planner is None:
             from services.defrag import DefragPlanner
             defrag_planner = DefragPlanner()

@@ -1,0 +1,110 @@
+{{- $clusterRoles := list "ts-scheduler" }}
+{{- if .Values.bwProbe.enabled }}{{ $clusterRoles = append $clusterRoles "ts-bw-probe" }}{{ end }}
+{{- if .Values.thermal.enabled }}{{ $clusterRoles = append $clusterRoles "ts-thermal" }}{{ end }}
+{{- if .Values.client.enabled }}{{ $clusterRoles = append $clusterRoles "ts-client" }}{{ end }}
+{{- range $name := append $clusterRoles "ts-controller" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- range $name := $clusterRoles }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    {{- if eq $name "ts-scheduler" }}
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+    {{- else if eq $name "ts-client" }}
+    verbs: ["list"]
+    {{- else if eq $name "ts-bw-probe" }}
+    verbs: ["list", "get", "patch"]
+    {{- else }}
+    verbs: ["get", "patch"]
+    {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- $workloadRoles := dict "ts-controller" .Values.workloadNamespace "ts-scheduler" .Values.workloadNamespace }}
+{{- if .Values.client.enabled }}
+{{- $_ := set $workloadRoles "ts-client" .Values.workloadNamespace }}
+{{- $_ := set $workloadRoles "ts-client-scheduler-logs" .Release.Namespace }}
+{{- end }}
+{{- range $name, $namespace := $workloadRoles }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    {{- if eq $name "ts-controller" }}
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["ts.io"]
+    resources: ["workflows", "tasktemplates"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["ts.io"]
+    resources: ["workflows/status"]
+    verbs: ["update", "patch"]
+    {{- else if eq $name "ts-scheduler" }}
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/binding"]
+    verbs: ["create"]
+  - apiGroups: ["ts.io"]
+    resources: ["workflows"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "update", "patch"]
+    {{- else if eq $name "ts-client" }}
+    verbs: ["get"]
+  - apiGroups: ["ts.io"]
+    resources: ["workflows"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["ts.io"]
+    resources: ["tasktemplates"]
+    verbs: ["get", "list"]
+    {{- else }}
+    verbs: ["list"]
+    {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ trimSuffix "-scheduler-logs" $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

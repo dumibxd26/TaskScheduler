@@ -1,0 +1,64 @@
+{{- range $name, $config := dict "ts-bw-probe" .Values.bwProbe "ts-thermal" .Values.thermal }}
+{{- if $config.enabled }}
+{{- $probe := eq $name "ts-bw-probe" }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: telemetry
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/component: telemetry
+    spec:
+      serviceAccountName: {{ $name }}
+      hostNetwork: {{ $probe }}
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: {{ ternary "probe" "collector" $probe }}
+          image: {{ include "ts.image" (dict "root" $ "image" $config.image) | quote }}
+          imagePullPolicy: {{ $config.image.pullPolicy }}
+          env:
+            - name: TS_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: TS_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: TS_{{ ternary "PROBE" "THERMAL" $probe }}_INTERVAL_S
+              value: {{ $config.intervalSeconds | quote }}
+            {{- if $probe }}
+            - name: TS_PROBE_STAGGER_S
+              value: {{ $config.staggerSeconds | quote }}
+            - name: TS_PROBE_TIMEOUT_S
+              value: {{ $config.timeoutSeconds | quote }}
+            - name: TS_PROBE_SIZES_MIB
+              value: {{ $config.sizesMiB | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml $config.resources | nindent 12 }}
+          {{- if not $probe }}
+          volumeMounts:
+            - name: host-sys
+              mountPath: /host/sys
+              readOnly: true
+      volumes:
+        - name: host-sys
+          hostPath:
+            path: /sys
+            type: Directory
+          {{- end }}
+{{- end }}
+{{- end }}

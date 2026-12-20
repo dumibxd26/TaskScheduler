@@ -4,7 +4,7 @@ import pytest
 
 from engine import BIND_OK, BIND_RETRY, SchedulerEngine
 from models.cluster import ClusterScenario, Node
-from models.enums import NodeType, PriorityClass, TaskClass, WorkflowClass
+from models.enums import NodeType, PriorityClass, TaskClass, TaskState, WorkflowClass
 from models.profile_store import ProfileStore
 from models.workload import (
     TaskInstance,
@@ -28,6 +28,9 @@ from services.queue_manager import QueueManager, TaskEntry
 from services.scheduler import PlacementAlgorithm, WorkflowSchedulerRunner
 from services.transfer_prediction import TransferPredictor
 from services.workflow_manager import ReadinessResolver
+from services.workflow_policy import WorkflowRoundRobinPolicy
+from services.forecast import Outcome, replay
+from services.fwps import ForecastPolicy
 
 
 def node(node_id, cpu=2.0, node_type=NodeType.GENERAL):
@@ -79,6 +82,198 @@ def warm(store, template, node_id, runtime, startup=1.0, samples=3):
     for _ in range(samples):
         store.record_observation(template, node_id, NodeType.GENERAL,
                                  actual_runtime=runtime, actual_startup=startup)
+
+
+def test_workflow_rounds_keep_policy_order_local_and_reserve_shared_capacity(monkeypatch):
+    monkeypatch.setenv("TS_WORKFLOW_POLICIES", '{"a":"eft","b":"heft"}')
+    policy = build_policy("workflow-rr")
+    state = build_state(ProfileStore(), [node("only", cpu=4)], [
+        ("a1", "a", "t", PriorityClass.BATCH, 1, None, None, 1),
+        ("a2", "a", "t", PriorityClass.BATCH, 99, None, None, 2),
+        ("b1", "b", "t", PriorityClass.BATCH, 1, None, None, 3),
+        ("b2", "b", "t", PriorityClass.BATCH, 100, None, None, 4),
+        ("urgent", "c", "t", PriorityClass.CRITICAL, 0, None, None, 5),
+    ])
+    actions = policy.decide(state)
+
+    assert [(a.task_instance_id, a.prediction["workflow_policy"]) for a in actions.place] == [
+        ("urgent", "heft-ra-cap"), ("a1", "eft"), ("b2", "heft"), ("a2", "eft")]
+    assert [h.task_instance_id for h in actions.hold] == ["b1"]
+    assert not actions.preempt
+    assert state.cluster.nodes[0].free_cpu == 0
+
+
+def test_round_robin_rotates_only_after_successful_binds_across_ticks():
+    store = ProfileStore()
+    worker = node("worker", cpu=1)
+    state = build_state(store, [worker], [
+        (pod, pod[0], "t", PriorityClass.BATCH, 1, None, None, index)
+        for index, pod in enumerate(("a1", "a2", "b1", "b2"))])
+    state.queue.task_entries = state.sorted_tasks
+    policy = WorkflowRoundRobinPolicy({"a": "adaptive-no-preempt", "b": "eft"})
+    outcomes = iter([BIND_RETRY, BIND_OK, BIND_OK, BIND_OK])
+    engine = SchedulerEngine(
+        state.queue, ReadinessResolver(), WorkflowSchedulerRunner(store, PlacementAlgorithm(store)),
+        state.workflow_templates, policy=policy, resolve_dependencies=False,
+        bind_task=lambda pod, node: next(outcomes))
+
+    order = []
+    for _ in range(4):
+        action, = engine.run_tick(state.cluster).place
+        order.append(action.task_instance_id)
+        worker.unregister_task(action.task_instance_id)
+    assert order == ["a1", "a1", "b1", "a2"]
+
+
+def test_round_robin_backfills_blocked_gang_and_shares_egress_across_policies():
+    store = ProfileStore()
+    warm(store, "leaf", "worker", runtime=2)
+    state = build_state(store, [node("worker", cpu=2)], [
+        *[(f"g{i}", "g", f"g{i}", PriorityClass.CRITICAL, 1, "gang", 3, i)
+          for i in range(3)],
+        ("first", "a", "leaf", PriorityClass.BATCH, 1, None, None, 4),
+        ("second", "b", "leaf", PriorityClass.BATCH, 1, None, None, 5)])
+    state.cluster.bandwidth_matrix = {("source", "worker"): 10}
+    for entry in state.sorted_tasks:
+        entry.task.input_bytes_by_node = {"source": 100}
+    actions = WorkflowRoundRobinPolicy({"a": "eft"}).decide(state)
+    assert [h.reason for h in actions.hold] == ["gang_not_schedulable"] * 3
+    assert [a.task_instance_id for a in actions.place] == ["first", "second"]
+    assert actions.place[1].prediction["shared_transfer_s"] == 20
+
+
+def test_workflow_arbitration_rejects_preemptive_or_invalid_assignments(monkeypatch):
+    for value in ('{"wf":"adaptive"}', '{"*":"unknown"}', '[]'):
+        monkeypatch.setenv("TS_WORKFLOW_POLICIES", value)
+        with pytest.raises(ValueError):
+            build_policy("workflow-rr")
+
+
+def _forecast_workload():
+    store = ProfileStore()
+    for key, duration in [("short", 1), ("long", 10)]:
+        warm(store, key, "worker", runtime=duration, startup=0)
+    state = build_state(store, [node("worker", cpu=1)], [
+        ("short", "w", "short", PriorityClass.BATCH, 1, None, None, 1),
+        ("long", "w", "long", PriorityClass.BATCH, 10, None, None, 2),
+        ("other", "other", "short", PriorityClass.BATCH, 1, None, None, 3)])
+    state.queue.task_entries = state.sorted_tasks
+    return state
+
+
+def test_replay_has_no_live_side_effects_and_accounts_for_interference():
+    state = _forecast_workload()
+    a = replay(state, WorkflowRoundRobinPolicy({"w": "eft"}))
+    b = replay(state, WorkflowRoundRobinPolicy({"w": "heft"}))
+    assert a.finishes == {"other": 2, "w": 12}
+    assert b.finishes == {"other": 11, "w": 12}
+    assert a.score("global", "w") < b.score("global", "w")
+    assert state.cluster.nodes[0].free_cpu == 1
+    assert all(not entry.task.assigned_node_id for entry in state.sorted_tasks)
+
+
+@pytest.mark.parametrize("shadow,first", [(True, "long"), (False, "short")])
+def test_selector_can_recommend_without_acting(shadow, first):
+    state = _forecast_workload()
+    policy = ForecastPolicy(shadow=shadow, budget_ms=2000)
+    actions = policy.decide(state)
+    assert policy.decisions["w"]["recommended"] == "eft"
+    assert actions.place[0].task_instance_id == first
+    assert not actions.preempt
+
+
+def test_running_work_and_future_children_in_replay():
+    store = ProfileStore()
+    warm(store, "parent", "a", 5, startup=0)
+    warm(store, "child", "b", 2, startup=0)
+    state = build_state(store, [node("a", 1), node("b", 1, NodeType.CPU_OPT)], [
+        ("p", "workflow", "parent", PriorityClass.BATCH, 5, None, None, 0)])
+    state.cluster.bandwidth_matrix["a", "b"] = 10
+    task = state.sorted_tasks.pop().task
+    task.state, task.start_time, task.assigned_node_id = TaskState.RUNNING, state.now - 3, "a"
+    state.cluster.nodes[0].register_task("parent", "p", 5, 1, 128)
+    state.queue.admitted_workflows["workflow"].dag = {
+        "tasks": {"p": "parent", "c": "child"}, "edges": [["p", "c", "DATA", 100]],
+        "resources": {"child": {"cpuRequest": "1", "memoryRequest": "128Mi",
+                                 "taskClass": "CPU_BOUND", "image": "img",
+                                 "compatibleNodeTypes": ["CPU_OPT"]}}}
+    outcome = replay(state, WorkflowRoundRobinPolicy())
+    assert outcome.finishes["workflow"] == pytest.approx(14, abs=0.001)
+    assert outcome.transferred == 100
+    assert task.state == TaskState.RUNNING
+
+
+def test_objectives_distinguish_total_tail_slowdown_and_deadlines():
+    outcome = Outcome({"old": 10, "new": 5}, 123, {"old": 2, "new": 0},
+                      {"old": 4, "new": 2}, {"old": 11})
+    assert [outcome.score(key, "new") for key in (
+        "self", "global", "makespan", "fairness", "balanced", "network", "deadline"
+    )] == [5, 15, 10, 3, 6.25, 123, 1]
+
+
+def test_reforecast_on_priority_edit_and_fallback_under_budget():
+    state = _forecast_workload()
+    policy = ForecastPolicy(reforecast=True, budget_ms=1e-9)
+    policy.decide(state)
+    assert "budget exhausted" in policy.decisions["w"]["reason"]
+    assert policy.policy_for("w") == "heft-ra-cap"
+    state = _forecast_workload()
+    state.queue.set_priority("w", PriorityClass.CRITICAL)
+    from dataclasses import replace
+    policy.decide(replace(state, now=state.now + 11))
+    assert policy.decisions["w"]["trigger"] == "priority"
+
+
+def test_shortest_path_and_weighted_fair_arbitration():
+    for mode in ("shortest-path", "weighted-fair"):
+        state = _forecast_workload()
+        state.queue.admitted_workflows["w"].vruntime = 1
+        actions = WorkflowRoundRobinPolicy(arbitration=mode).decide(state)
+        assert actions.place[0].task_instance_id == "other"
+
+
+def test_tows_waits_for_local_capacity_but_not_indefinitely():
+    store = ProfileStore()
+    for n in ("busy", "idle"):
+        warm(store, "t", n, 2, startup=0)
+    state = build_state(store, [node("busy", 1), node("idle", 1)], [
+        ("p", "w", "t", PriorityClass.BATCH, 3, None, None, 999)])
+    busy = state.cluster.nodes[0]
+    busy.register_task("t", "other", 5, 1)
+    busy.active_tasks["other"].start_time = state.now
+    state.cluster.bandwidth_matrix["busy", "idle"] = 10
+    state.sorted_tasks[0].task.input_bytes_by_node = {"busy": 100}
+    assert build_policy("tows").decide(state).hold[0].reason == "wait_for_local_input"
+    state.sorted_tasks[0].enqueue_time -= 35
+    assert build_policy("tows").decide(state).place[0].node_id == "idle"
+
+
+def test_background_aging_respects_explicit_demotion_and_never_grants_critical(monkeypatch):
+    state = build_state(ProfileStore(), [node("worker")], [
+        ("old", "a", "leaf", PriorityClass.BEST_EFFORT, 0, None, None, 10)])
+    queue = state.queue
+    queue.task_entries = state.sorted_tasks
+    monkeypatch.setattr("services.queue_manager.time.time", lambda: 300)
+    assert queue.get_sorted_tasks()[0].effective_priority == PriorityClass.BEST_EFFORT
+    assert queue.get_sorted_tasks(age_background=True)[0].effective_priority == PriorityClass.REAL_TIME_HIGH
+    queue.set_priority("a", PriorityClass.CRITICAL)
+    queue.set_priority("a", PriorityClass.BATCH)
+    entry, = queue.get_sorted_tasks(age_background=True)
+    assert entry.enqueue_time == 10
+    assert entry.effective_priority == PriorityClass.BATCH
+    monkeypatch.setattr("services.queue_manager.time.time", lambda: 360)
+    assert queue.get_sorted_tasks(age_background=True)[0].effective_priority == PriorityClass.REAL_TIME_MEDIUM
+
+
+def test_reprioritization_also_reorders_workflows_before_admission():
+    state = build_state(ProfileStore(), [node("worker")], [
+        ("earlier", "a", "leaf", PriorityClass.BATCH, 0, None, None, 0),
+        ("later", "b", "leaf", PriorityClass.BEST_EFFORT, 0, None, None, 1)])
+    queue = QueueManager()
+    for workflow in state.queue.admitted_workflows.values():
+        queue.submit_workflow(workflow)
+    queue.set_priority("b", PriorityClass.CRITICAL)
+    assert queue.admit_next_workflow().workflow_instance_id == "b"
 
 
 def test_no_policy_overcommits_for_critical_tasks():

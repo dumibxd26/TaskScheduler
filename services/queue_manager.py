@@ -5,7 +5,7 @@ from typing import List, Optional
 from models.enums import PriorityClass, WorkflowState, TaskState
 from models.workload import WorkflowInstance, TaskInstance
 
-# How many seconds before REAL_TIME_MEDIUM ages into REAL_TIME_HIGH
+# Seconds per priority promotion while waiting for a resource.
 AGING_TTL = 60.0
 
 
@@ -18,6 +18,7 @@ class TaskEntry:
     original_priority: PriorityClass
     effective_priority: PriorityClass
     enqueue_time: float
+    priority_changed_at: Optional[float] = None
 
 
 class QueueManager:
@@ -55,6 +56,28 @@ class QueueManager:
         print(f"[ADMISSION] Admitted Workflow: {workflow.workflow_instance_id}")
         return workflow
 
+    def set_priority(self, workflow_id: str, priority: PriorityClass) -> None:
+        """Change urgency without resetting FIFO order, CPU accounting or running work."""
+        workflow = self.admitted_workflows.get(workflow_id)
+        if workflow is None:
+            for index, (_, arrival, name, queued) in enumerate(self.workflow_queue):
+                if name == workflow_id:
+                    queued.priority = priority
+                    key = self._workflow_sort_key(priority, arrival)
+                    self.workflow_queue[index] = (*key, name, queued)
+                    heapq.heapify(self.workflow_queue)
+                    return
+            raise KeyError(workflow_id)
+        if workflow.priority == priority:
+            return
+        workflow.priority = priority
+        changed_at = time.time()
+        for entry in self.task_entries:
+            if entry.workflow is workflow:
+                entry.original_priority = entry.effective_priority = priority
+                entry.priority_changed_at = changed_at
+        print(f"[PRIORITY] '{workflow_id}' applied={priority.name} at={changed_at:.3f}")
+
     # ------------------------------------------------------------------
     # Task queuing
     # ------------------------------------------------------------------
@@ -78,23 +101,28 @@ class QueueManager:
     # ------------------------------------------------------------------
     # Priority aging
     # ------------------------------------------------------------------
-    def _apply_aging(self):
-        """Promote REAL_TIME_MEDIUM tasks that exceeded the aging TTL."""
-        now = time.time()
+    def _apply_aging(self, age_background: bool = False, *, now=None, log=True):
+        """Fixed baselines age only MEDIUM. No waiting task can age into CRITICAL."""
+        now = time.time() if now is None else now
         for entry in self.task_entries:
-            if (entry.original_priority == PriorityClass.REAL_TIME_MEDIUM
-                    and entry.effective_priority == PriorityClass.REAL_TIME_MEDIUM
-                    and now - entry.enqueue_time >= AGING_TTL):
-                entry.effective_priority = PriorityClass.REAL_TIME_HIGH
-                print(f"[AGING] '{entry.task.task_instance_id}' promoted "
-                      f"REAL_TIME_MEDIUM -> REAL_TIME_HIGH")
+            if not age_background and entry.original_priority != PriorityClass.REAL_TIME_MEDIUM:
+                continue
+            since = entry.priority_changed_at if entry.priority_changed_at is not None else entry.enqueue_time
+            levels = int(max(0, now - since) // AGING_TTL)
+            promoted = min(PriorityClass.REAL_TIME_HIGH.value, entry.original_priority.value + levels)
+            if promoted > entry.effective_priority.value:
+                previous = entry.effective_priority
+                entry.effective_priority = PriorityClass(promoted)
+                if log:
+                    print(f"[AGING] '{entry.task.task_instance_id}' promoted "
+                          f"{previous.name} -> {entry.effective_priority.name}")
 
     # ------------------------------------------------------------------
     # Dispatch helpers (used by the engine dispatch loop)
     # ------------------------------------------------------------------
-    def get_sorted_tasks(self) -> List[TaskEntry]:
+    def get_sorted_tasks(self, *, age_background: bool = False) -> List[TaskEntry]:
         """Return tasks ordered by effective priority (highest first), then enqueue time."""
-        self._apply_aging()
+        self._apply_aging(age_background)
         return sorted(self.task_entries,
                        key=lambda e: (-e.effective_priority.value, e.enqueue_time))
 

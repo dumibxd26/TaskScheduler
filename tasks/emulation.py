@@ -17,6 +17,7 @@ Three independent controls shape what a task container executes:
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import shutil
@@ -154,6 +155,23 @@ def _download_input(url: str, destination: str,
         os.replace(partial, destination)
 
 
+def _replica(url: str, destination: str, progress) -> bool:
+    """Elect a single downloader per immutable producer Pod URL on this worker."""
+    import fcntl  # Linux task containers; the kernel drops the lock on worker exit.
+
+    root = os.path.dirname(os.environ["TS_OUTPUTS_DIR"])
+    cache = os.path.join(root, ".replicas")
+    os.makedirs(cache, exist_ok=True)
+    path = os.path.join(cache, hashlib.sha256(url.encode()).hexdigest())
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        downloaded = not os.path.isfile(path)
+        if downloaded:
+            _download_input(url, path, progress)
+    shutil.copyfile(path, destination)
+    return downloaded
+
+
 def stage_parent_inputs(inputs_dir: str,
                         file_field: str = "generated_file_path") -> StagedInputs:
     """Copy or fetch each DATA parent's file named by Channel A.
@@ -186,7 +204,6 @@ def stage_parent_inputs(inputs_dir: str,
         else:
             remote = f"{url}/{file_name}"
             line = f"[FETCH] {remote} -> {destination}"
-            print(line)
             producer = os.environ.get(f"{prefix}_NODE", "")
             if staged.transfer_started_at_epoch is None:
                 staged.transfer_started_at_epoch = time.time()
@@ -195,7 +212,17 @@ def stage_parent_inputs(inputs_dir: str,
             def report(count: int):
                 staged.progress(producer, count, time.perf_counter() - started)
 
-            _download_input(remote, destination, report if producer else None)
+            if os.environ.get("TS_REPLICATE_INPUTS") == "true":
+                if not _replica(remote, destination, report if producer else None):
+                    line = f"[LOCAL] replica -> {destination}"
+                    print(line)
+                    staged.mode = staged.mode or "local"
+                    staged.lines.append(line)
+                    staged.input_bytes += os.path.getsize(destination)
+                    continue
+            else:
+                _download_input(remote, destination, report if producer else None)
+            print(line)
             elapsed = time.perf_counter() - started
             if producer:
                 size = os.path.getsize(destination)

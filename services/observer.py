@@ -18,7 +18,8 @@ class ExecutionObserver:
                                io_bytes_read: int = 0,
                                io_bytes_written: int = 0,
                                output_bytes_by_field: dict = None,
-                               transfer_seconds: float = 0.0):
+                               transfer_seconds: float = 0.0,
+                               image_name: str = "", image_warm: bool | None = None):
         """
         Called when a pod finishes successfully.
         - Marks the task FINISHED and stamps finish_time.
@@ -46,6 +47,7 @@ class ExecutionObserver:
                 io_bytes_written=io_bytes_written,
                 output_bytes_by_field=output_bytes_by_field,
                 transfer_seconds=transfer_seconds,
+                image_name=image_name, image_warm=image_warm,
             )
             profile = self.profile_store.get_profile(task.task_template_id)
             if profile and profile.preferred_node_order:

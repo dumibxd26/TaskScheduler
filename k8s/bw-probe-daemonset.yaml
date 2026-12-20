@@ -42,6 +42,10 @@ spec:
                   fieldPath: metadata.namespace
             - name: TS_PROBE_INTERVAL_S
               value: "600"
+            # Optional first-round Range sizes, e.g. "1,8,32". The standard
+            # 100 MiB download remains the last calibration point each way.
+            - name: TS_PROBE_SIZES_MIB
+              value: ""
             # Serialize probe rounds across nodes in 60 s wall-clock slots so
             # concurrent downloads do not share a source's egress link.
             - name: TS_PROBE_STAGGER_S

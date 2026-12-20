@@ -1,0 +1,8 @@
+**
+!clientapp/
+!clientapp/*.py
+!clientapp/requirements.txt
+!clientapp/static/
+!clientapp/static/*.css
+!clientapp/static/*.js
+!clientapp/static/*.html

@@ -129,3 +129,8 @@ class WorkflowInstance:
     # Cached maximum upward_rank across this workflow's tasks. Filled by
     # services/dag_metrics.compute_upward_ranks at admission.
     upward_rank_max: float = 0.0
+    weight: int = 1
+    deadline_seconds: Optional[int] = None
+    paused: bool = False
+    dag: dict = field(default_factory=dict)
+    uid: str = ""

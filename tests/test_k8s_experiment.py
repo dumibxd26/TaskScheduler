@@ -1,5 +1,7 @@
 from collections import Counter
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from kubernetes.client.rest import ApiException
@@ -7,12 +9,15 @@ from kubernetes.client.rest import ApiException
 from run_k8s_experiment import (
     KubernetesExperiment,
     SUPPORTED_POLICIES,
+    bandwidth_ready,
     batch_bodies,
     calibration_bodies,
     load_batches,
     load_resume_document,
     parse_scheduler_events,
+    run_workflows,
     task_metrics,
+    trial_assignments,
     trial_schedule,
     trial_summary,
 )
@@ -70,6 +75,20 @@ def test_resume_rejects_switching_to_new_predictor(tmp_path):
         load_resume_document(str(path), profile="balanced", seed=2026, repetitions=3,
                              policies=list(SUPPORTED_POLICIES), batches=["priority", "dag"],
                              transfer_predictor="shadow")
+
+
+def test_mixed_policy_mapping_tracks_generated_names_and_rejects_resume_drift(project_root, tmp_path):
+    batches = load_batches(project_root / "experiments" / "k8s" / "batches.yaml")
+    settings = {"*": "heft", "critical": "eft", "dag-fanout": "heft-ra-cap"}
+    bodies = batch_bodies(batches, "priority", "run", "t009", "workflow-rr")
+    assert trial_assignments(bodies, settings) == {
+        "*": "heft", "ts-exp-t009-critical": "eft"}
+    schedule = trial_schedule(["priority", "dag"], list(SUPPORTED_POLICIES), 3, 2026)
+    path = resume_document(tmp_path / "trial.json", schedule)
+    with pytest.raises(ValueError, match="workflow policies"):
+        load_resume_document(str(path), profile="balanced", seed=2026, repetitions=3,
+                             policies=list(SUPPORTED_POLICIES), batches=["priority", "dag"],
+                             workflow_policies=settings)
 
 
 def test_experiment_rejects_stacking_transfer_models_before_rollout():
@@ -258,3 +277,75 @@ def test_delete_ignoring_not_found_only_ignores_404():
     assert KubernetesExperiment.delete_ignoring_not_found(missing) is None
     with pytest.raises(ApiException):
         KubernetesExperiment.delete_ignoring_not_found(forbidden)
+
+
+@pytest.mark.parametrize("option,value", [
+    ("objective", "network"), ("arbitration", "weighted-fair"),
+    ("phase", "final"), ("shadow_target", "audit"), ("namespace", "different")])
+def test_resume_preserves_new_settings(tmp_path, option, value):
+    policies = list(SUPPORTED_POLICIES)
+    schedule = trial_schedule(["priority", "dag"], policies, 3, 2026)
+    path = resume_document(tmp_path / "protocol.json", schedule)
+    with pytest.raises(ValueError, match=option):
+        load_resume_document(str(path), profile="balanced", seed=2026, repetitions=3,
+                             policies=policies, batches=["priority", "dag"], **{option: value})
+
+
+def test_fwps_events_filter_on_deciding_workflow_not_competitor():
+    log = "\n".join([
+        '[FWPS] {"workflow":"ts-exp-t001-a","recommended":"eft","shadow":true}',
+        '[FWPS] {"workflow":"other","finishes":{"ts-exp-t001-a":20}}',
+        '[FWPS] {"workflow":"ts-exp-t001-a",',
+    ])
+    events = parse_scheduler_events(log, "ts-exp-t001-")
+    assert events["fwps"] == [{"workflow": "ts-exp-t001-a", "recommended": "eft", "shadow": True}]
+    assert len(events["error_lines"]) == 1
+
+
+def test_bandwidth_requires_finite_measurements_in_both_directions():
+    first, second = (SimpleNamespace(metadata=SimpleNamespace(name=n, annotations={}))
+                     for n in ("a", "b"))
+    first.metadata.annotations["ts.io/bw-from-b"] = "2.0"
+    for invalid in (None, "nan", "0.00", "-5", "inf", "not-probed"):
+        second.metadata.annotations["ts.io/bw-from-a"] = invalid
+        assert not bandwidth_ready([first, second])
+    second.metadata.annotations["ts.io/bw-from-a"] = "0.50"
+    assert bandwidth_ready([first, second])
+
+
+def test_scheduler_patch_controls_experimental_settings():
+    experiment = KubernetesExperiment.__new__(KubernetesExperiment)
+    experiment.transfer_predictor = "off"
+    experiment.apps = Mock()
+    experiment.wait_for_scheduler = Mock(return_value=SimpleNamespace(
+        metadata=SimpleNamespace(name="scheduler")))
+    experiment.read_profile_configmap = Mock(return_value="warm")
+    experiment.core = Mock()
+    experiment.core.read_namespaced_pod_log.return_value = (
+        "Policy: ForecastPolicy (fwps-shadow)\nLoaded 1 profile from ConfigMap warm")
+    result = experiment.configure_scheduler("fwps-shadow", 1, "warm", "/data/p",
+                                            objective="network", arbitration="shortest-path")
+    _, _, patch = experiment.apps.patch_namespaced_deployment.call_args.args
+    container, = patch["spec"]["template"]["spec"]["containers"]
+    env = {v["name"]: v["value"] for v in container["env"]}
+    assert env["TS_OBJECTIVE"] == result["objective"] == "network"
+    assert env["TS_ARBITRATION"] == result["arbitration"] == "shortest-path"
+    assert env["TS_WORKFLOW_POLICIES"] == "{}"
+    assert "fwps-shadow" not in SUPPORTED_POLICIES
+
+
+def test_dynamic_priority_patches_live_names_after_submission(project_root, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("run_k8s_experiment.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("run_k8s_experiment.time.sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    document = load_batches(project_root / "experiments" / "k8s" / "fixed-batches.yaml")
+    bodies = batch_bodies(document, "dynamic-priority", "run", "t003", "fwps")
+    experiment = Mock()
+    experiment.change_priority.return_value = "RUNNING"
+    changes = []
+    run_workflows(experiment, bodies, 0,
+                  document["batches"]["dynamic-priority"]["priority_changes"], changes)
+    assert [r["elapsed_s"] for r in changes] == [2, 2]
+    assert [c.args for c in experiment.change_priority.call_args_list] == [
+        ("ts-exp-t003-reporting", "CRITICAL"), ("ts-exp-t003-audit", "BEST_EFFORT")]
+    assert bodies[0][1]["spec"]["deadlineSeconds"] == 40

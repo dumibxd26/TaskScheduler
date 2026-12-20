@@ -38,6 +38,23 @@ spec:
                 preemptable:
                   type: boolean
                   default: true
+                paused:
+                  type: boolean
+                  default: false
+                weight:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 1
+                deadlineSeconds:
+                  type: integer
+                  minimum: 1
+                  description: Response-time deadline in seconds from submission.
+                retryLimit:
+                  type: integer
+                  minimum: 0
+                  maximum: 10
+                  default: 0
                 workflowClass:
                   type: string
                   enum: [BATCH, INTERACTIVE, PIPELINE, BURST]

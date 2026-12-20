@@ -1,0 +1,70 @@
+:root { font: 15px/1.5 system-ui, sans-serif; color: #193337; background: #eef3f4; --teal: #06665b; --line: #d2dfe0; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, h3 { margin: 0; }
+h1, h2, h3 { letter-spacing: -.03em; overflow-wrap: anywhere; }
+h2 { font-size: 1.38rem; }
+h3 { font-size: 1rem; }
+p, small { color: #4a6066; }
+header, nav, .row { display: flex; gap: .7rem; flex-wrap: wrap; align-items: center; }
+header { padding: 1rem 4vw; background: #123437; color: white; }
+header strong { font-size: 1.2rem; }
+header span { color: #6eebc2; }
+header small { color: #b3ecdd; }
+header small, nav small { margin-left: auto; }
+nav { margin-bottom: 1.3rem; border-bottom: 1px solid var(--line); padding-bottom: .9rem; }
+main { width: min(94%, 1480px); margin: 1.5rem auto; }
+.layout { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 3fr); gap: 1.35rem; }
+.card { border: 1px solid var(--line); padding: clamp(.9rem, 2vw, 1.7rem); background: white; border-radius: 14px; min-width: 0; }
+#login { max-width: 440px; margin: 12vh auto; }
+#login small { color: var(--teal); letter-spacing: .15em; font-weight: bold; }
+.row { margin: .65rem 0; }
+.row h2, .row h3 { margin-right: auto; }
+form.row { align-items: end; }
+button, input, select, textarea { color: inherit; font: inherit; border: 1px solid #adbec2; border-radius: 7px; background: white; max-width: 100%; padding: .5rem .7rem; }
+button { cursor: pointer; font-weight: 600; font-size: .94rem; }
+button:hover, .run:hover { background: #e0f5ee; }
+button:disabled { cursor: default; opacity: .55; }
+.primary, nav .active { color: white; background: var(--teal); border-color: var(--teal); }
+.primary:hover, nav .active:hover { background: #084941; }
+.danger { color: #9f2e25; border-color: #e6bdbb; }
+label { font-size: .88rem; font-weight: 600; display: block; margin: .7rem 0; }
+.row label { margin: 0; }
+label input:not([type=checkbox]), label select { display: block; width: 100%; font-weight: 400; font-size: .95rem; }
+input[type=number] { max-width: 8.5rem; }
+input, progress { accent-color: var(--teal); }
+textarea, pre { width: 100%; font: 13px/1.5 Consolas, monospace; padding: 1rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #103337; color: #def7f0; border-radius: 8px; max-height: 420px; overflow: auto; }
+summary { cursor: pointer; padding: .6rem 0; }
+#notice { position: sticky; top: .4rem; padding: .75rem; border-radius: 8px; background: #c8f5e6; margin-bottom: 1rem; overflow-wrap: anywhere; z-index: 1; }
+#notice.error { background: #ffe1d9; color: #8c1c0e; }
+#workflows { overflow: auto; max-height: 70vh; }
+.run { display: block; padding: .85rem; width: 100%; border: 0; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+.run small { display: block; font-weight: normal; }
+.run.active { background: #d9f5ed; border-left: 4px solid var(--teal); }
+progress { width: 100%; }
+.scroll, .canvas { max-width: 100%; overflow: auto; }
+.canvas { max-height: 440px; border: 1px solid var(--line); background: #f5f8fa; border-radius: 8px; margin: 1rem 0; padding: .6rem; }
+svg { display: block; }
+svg path { stroke: #69818b; stroke-width: 1.6; fill: none; }
+svg path.execution { stroke-dasharray: 4; }
+svg polygon { fill: #69818b; }
+svg rect { stroke: #8ca4ad; fill: white; }
+svg .RUNNING rect { fill: #d7e8ff; }
+svg .FINISHED rect, svg .selected rect { fill: #c6f6e5; stroke: var(--teal); stroke-width: 2; }
+svg .FAILED rect { fill: #ffdad6; }
+svg text { fill: #16333c; font-size: 13px; font-weight: bold; }
+svg .caption { font-size: 12px; font-weight: normal; }
+svg g[role=button] { cursor: pointer; }
+table { width: 100%; font-size: .92rem; border-collapse: collapse; text-align: left; }
+td, th { padding: .65rem .45rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: #4a6066; }
+td button { padding: .25rem .45rem; margin-right: .4rem; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.metrics b { font-size: 1.55rem; display: block; color: var(--teal); }
+hr { margin: 1.5rem 0; border: 0; border-top: 1px solid var(--line); }
+@media (max-width: 810px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  #workflows { max-height: 225px; }
+  nav small { margin-left: 0; }
+}

@@ -23,6 +23,7 @@ import os
 import random
 import threading
 import time
+from datetime import datetime
 from typing import Dict, Optional, TypedDict
 
 from kubernetes import client, config, watch
@@ -46,6 +47,8 @@ from services.queue_manager import QueueManager
 from services.scheduler import PlacementAlgorithm, WorkflowSchedulerRunner
 from services.transfer_prediction import TransferPredictor
 from services.workflow_manager import ReadinessResolver
+from services.workflow_policy import WorkflowRoundRobinPolicy
+from services.fwps import ForecastPolicy
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -104,10 +107,13 @@ class PlacementContext(TypedDict, total=False):
     memory_usage_ratio: float
     cpu_temperature: Optional[float]
     pulls: Dict[str, Dict[str, int]]
+    image_name: str
+    image_warm: bool
 
 
 class TsScheduler:
     transfer_predictor: Optional[TransferPredictor] = None
+    _workflow_api: Optional[client.CustomObjectsApi] = None
 
     def __init__(self):
         try:
@@ -121,7 +127,8 @@ class TsScheduler:
         random.seed(self.seed)
         print(f"[SCHED] Random seed: {self.seed}")
 
-        self.store = ProfileStore()
+        self.store = ProfileStore(contextual_predictions=(
+            os.environ.get("TS_CONTEXTUAL_PREDICTIONS", "off") == "on"))
         self.algorithm = PlacementAlgorithm(self.store)
         self.runner = WorkflowSchedulerRunner(self.store, self.algorithm)
         self.observer = ExecutionObserver(self.store)
@@ -133,6 +140,11 @@ class TsScheduler:
         self.templates: Dict[str, WorkflowTemplate] = {}
 
         self.policy = build_policy(runner=self.runner, seed=self.seed)
+        if isinstance(self.policy, WorkflowRoundRobinPolicy):
+            self._workflow_api = client.CustomObjectsApi()
+        self._priorities: dict[str, tuple[str, PriorityClass]] = {}
+        self._workflow_options: dict[str, tuple[int, Optional[int], bool, Optional[float]]] = {}
+        self._waiting_for_owner: dict[str, client.V1Pod] = {}
         self.policy_label = (os.environ.get("TS_POLICY") or "legacy").lower()
         print(f"[SCHED] Policy: {self.policy.name()} ({self.policy_label})")
         mode = os.environ.get("TS_TRANSFER_PREDICTOR", "off").lower()
@@ -182,6 +194,15 @@ class TsScheduler:
     # ------------------------------------------------------------------
     # Profile persistence — ConfigMap first, then the local file
     # ------------------------------------------------------------------
+    def _restore_profiles(self, raw):
+        self.store.load_json(raw)
+        if isinstance(self.policy, ForecastPolicy):
+            self.policy.restore(json.loads(raw).get("fwps", {}))
+        if self.transfer_predictor:
+            history = json.loads(raw).get("transfer_history")
+            if history is not None:
+                self.transfer_predictor.load_history(history)
+
     def _load_profiles(self):
         loaded = False
         try:
@@ -189,7 +210,7 @@ class TsScheduler:
                 name=CONFIGMAP_NAME, namespace=NAMESPACE)
             raw = (cm.data or {}).get("profiles", "")
             if raw:
-                self.store.load_json(raw)
+                self._restore_profiles(raw)
                 loaded = True
                 print(f"[SCHED] Loaded {len(self.store.profiles)} profile(s) "
                       f"from ConfigMap {CONFIGMAP_NAME}")
@@ -200,7 +221,7 @@ class TsScheduler:
         if not loaded and os.path.exists(PROFILE_PATH):
             try:
                 with open(PROFILE_PATH) as f:
-                    self.store.load_json(f.read())
+                    self._restore_profiles(f.read())
                 print(f"[SCHED] Loaded {len(self.store.profiles)} profile(s) "
                       f"from {PROFILE_PATH}")
             except Exception as e:
@@ -213,6 +234,11 @@ class TsScheduler:
         with self._lock:
             try:
                 raw = self.store.to_json()
+                if isinstance(self.policy, ForecastPolicy):
+                    raw = json.dumps({**json.loads(raw), "fwps": self.policy.saved_assignments()})
+                if self.transfer_predictor:
+                    raw = json.dumps({**json.loads(raw),
+                                      "transfer_history": self.transfer_predictor.export_history()})
             except Exception as e:
                 print(f"[SCHED] serialise profiles failed: {e}")
                 return
@@ -258,6 +284,12 @@ class TsScheduler:
                 name: at for name, at in self._released_pods.items() if at >= horizon}
             self._cluster = merge_cluster_state(
                 self._cluster, inventory, released=self._released_pods)
+            self._bandwidth_checked_at = time.monotonic()
+            if self.transfer_predictor:
+                self.transfer_predictor.set_calibration({
+                    (source, info.name): points for info in inventory.nodes
+                    for source, points in info.calibration.items()
+                    if (source, info.name) in self._cluster.bandwidth_matrix})
             if TRANSFER_LEARNING:
                 self.transfers.set_probe(self._cluster.bandwidth_matrix)
                 self.transfers.apply(self._cluster)
@@ -422,6 +454,80 @@ class TsScheduler:
         return wf
 
     # ------------------------------------------------------------------
+    # Workflow and Pod events can arrive in either order. Join by owner UID,
+    # never by a reusable name or a Pending Pod's old priority annotation.
+    # ------------------------------------------------------------------
+    def _remove_owner(self, uid: str) -> None:
+        self._workflow_options.pop(uid, None)
+        old = self._priorities.pop(uid, None)
+        if old is None:
+            return
+        wf_id, _ = old
+        self.policy.forget(wf_id)
+        wf = self.queue.admitted_workflows.pop(wf_id, None)
+        if wf:
+            for pod in wf.task_instances:
+                if pod in self._pending_pods:
+                    self._forget_pod(pod)
+            self.templates.pop(wf_id, None)
+            self._workflow_last_seen.pop(wf_id, None)
+            self.data_placement.gc_workflow(wf_id)
+
+    def _apply_options(self, wf, uid):
+        wf.uid = uid
+        wf.weight, wf.deadline_seconds, wf.paused, submitted = self._workflow_options[uid]
+        if submitted is not None:
+            wf.arrival_time = submitted
+
+    def _sync_owner(self, obj: dict) -> None:
+        uid = obj["metadata"]["uid"]
+        wf_id = obj["metadata"]["name"]
+        priority = PriorityClass[obj["spec"].get("priority", "BATCH")]
+        spec = obj["spec"]
+        stamp = obj["metadata"].get("creationTimestamp")
+        options = (spec.get("weight", 1), spec.get("deadlineSeconds"), spec.get("paused", False),
+                   datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else None)
+        if (self._priorities.get(uid) == (wf_id, priority)
+                and self._workflow_options.get(uid) == options):
+            return
+        self._workflow_options[uid] = options
+        self._priorities[uid] = (wf_id, priority)
+        if wf_id in self.queue.admitted_workflows:
+            self.queue.set_priority(wf_id, priority)
+            self._apply_options(self.queue.admitted_workflows[wf_id], uid)
+        for name, pod in list(self._waiting_for_owner.items()):
+            if any(ref.uid == uid for ref in pod.metadata.owner_references):
+                del self._waiting_for_owner[name]
+                self._on_pending_pod(pod)
+
+    def _watch_priorities(self):
+        api = self._workflow_api
+        if api is None:
+            return
+        args = dict(group="ts.io", version="v1", namespace=NAMESPACE, plural="workflows")
+        while True:
+            try:
+                listing = api.list_namespaced_custom_object(**args)
+                with self._lock:
+                    current = {obj["metadata"]["uid"] for obj in listing["items"]}
+                    for uid in self._priorities.keys() - current:
+                        self._remove_owner(uid)
+                    for obj in listing["items"]:
+                        self._sync_owner(obj)
+                for event in watch.Watch().stream(
+                        api.list_namespaced_custom_object, **args,
+                        resource_version=listing["metadata"]["resourceVersion"],
+                        timeout_seconds=300):
+                    with self._lock:
+                        if event["type"] == "DELETED":
+                            self._remove_owner(event["object"]["metadata"]["uid"])
+                        elif event["type"] in ("ADDED", "MODIFIED"):
+                            self._sync_owner(event["object"])
+            except (ApiException, HTTPError, OSError, KeyError, ValueError) as exc:
+                print(f"[SCHED] priority watch error: {exc}; relisting in 5s")
+                time.sleep(5)
+
+    # ------------------------------------------------------------------
     # Pod watch — feed Pending pods into the engine queue
     # ------------------------------------------------------------------
     def _on_pending_pod(self, pod):
@@ -436,8 +542,29 @@ class TsScheduler:
                 print(f"[SCHED] failed to parse pod {name}: {e}")
                 return
 
+            if self._workflow_api is not None:
+                owner = next((ref for ref in pod.metadata.owner_references or []
+                              if ref.controller and ref.kind == "Workflow"
+                              and ref.api_version == "ts.io/v1" and ref.name == wf_id), None)
+                if owner is None:
+                    print(f"[SCHED] missing Workflow owner for {name}; not scheduling")
+                    return
+                if owner.uid not in self._priorities:
+                    self._waiting_for_owner[name] = pod
+                    return
+                owner_name, priority = self._priorities[owner.uid]
+                if owner_name != wf_id:
+                    print(f"[SCHED] Workflow owner mismatch for {name}; not scheduling")
+                    return
             wf = self._ensure_workflow(
                 wf_id, priority, workflow_class, preemptable)
+            if self._workflow_api is not None:
+                self._apply_options(wf, owner.uid)
+            if not wf.dag and (pod.metadata.annotations or {}).get("ts.scheduler/workflow_dag"):
+                try:
+                    wf.dag = json.loads(pod.metadata.annotations["ts.scheduler/workflow_dag"])
+                except json.JSONDecodeError as exc:
+                    print(f"[SCHED] invalid workflow DAG on {name}: {exc}")
             self.templates[wf_id].tasks[template.task_template_id] = template
             existing = wf.task_instances.get(task.task_instance_id)
             if existing is not None:
@@ -464,12 +591,6 @@ class TsScheduler:
                   f"rank={task.upward_rank:.2f})")
 
     def preempt_pod(self, pod_name: str) -> bool:
-        with self._lock:
-            self._bound_pods.discard(pod_name)
-            self._enqueued_pods.discard(pod_name)
-            self._pending_pods.pop(pod_name, None)
-            self._placement_context.pop(pod_name, None)
-            self._released_pods[pod_name] = time.time()
         try:
             self.core.delete_namespaced_pod(
                 name=pod_name,
@@ -477,19 +598,31 @@ class TsScheduler:
                 grace_period_seconds=0,
                 body=client.V1DeleteOptions(grace_period_seconds=0),
             )
-            return True
         except ApiException as exc:
             print(f"[PREEMPT ERROR] '{pod_name}': {exc.reason}")
             return False
+        with self._lock:
+            self._bound_pods.discard(pod_name)
+            self._enqueued_pods.discard(pod_name)
+            self._pending_pods.pop(pod_name, None)
+            self._placement_context.pop(pod_name, None)
+            self._released_pods[pod_name] = time.time()
+        return True
 
     def _watch_pods(self):
         print(f"[SCHED] Watching Pending pods with schedulerName={SCHEDULER_NAME}")
         w = watch.Watch()
         while True:
             try:
+                pending = self.core.list_namespaced_pod(
+                    namespace=NAMESPACE, field_selector="status.phase=Pending")
+                for pod in pending.items:
+                    if pod.spec.scheduler_name == SCHEDULER_NAME and not pod.spec.node_name:
+                        self._on_pending_pod(pod)
                 stream = w.stream(
                     self.core.list_namespaced_pod,
                     namespace=NAMESPACE,
+                    resource_version=pending.metadata.resource_version,
                     timeout_seconds=300,
                 )
                 for ev in stream:
@@ -512,8 +645,17 @@ class TsScheduler:
     def _forget_pod(self, pod_name: str):
         """Drop a deleted Pending Pod from the queue (cleanup or preemption)."""
         with self._lock:
+            if self._workflow_api is not None:
+                self._waiting_for_owner.pop(pod_name, None)
             if self.transfer_predictor:
                 self.transfer_predictor.discard(pod_name)
+            if pod_name in self._bound_pods:
+                self._bound_pods.remove(pod_name)
+                self._released_pods[pod_name] = time.time()
+                self._placement_context.pop(pod_name, None)
+                if self._cluster:
+                    for node in self._cluster.nodes:
+                        node.unregister_task(pod_name)
             if pod_name not in self._pending_pods:
                 return
             self._pending_pods.pop(pod_name, None)
@@ -701,6 +843,7 @@ class TsScheduler:
                     io_bytes_written=int(metrics.get("io_bytes_written", 0)),
                     output_bytes_by_field=output_bytes,
                     transfer_seconds=float(metrics.get("transfer_seconds", 0.0)),
+                    image_name=context.get("image_name", ""), image_warm=context.get("image_warm"),
                 )
                 self._record_data_placement(wf_id, task_name, node_name,
                                             pod.metadata.name, output_bytes)
@@ -817,9 +960,15 @@ class TsScheduler:
                     "memory_usage_ratio": node.memory_usage_ratio,
                     "cpu_temperature": node.cpu_temperature,
                 }
+                if self.store.contextual_predictions:
+                    image = self._pending_pods[pod_name].spec.containers[0].image
+                    context["image_name"] = image
+                    context["image_warm"] = image in node.warm_images
         target = client.V1ObjectReference(api_version="v1", kind="Node",
                                            name=node_name)
-        meta = client.V1ObjectMeta(name=pod_name)
+        annotations = ({"ts.scheduler/replicate-inputs": "true"}
+                       if self.policy_label in ("fapr", "iadcs") else None)
+        meta = client.V1ObjectMeta(name=pod_name, annotations=annotations)
         body = client.V1Binding(target=target, metadata=meta)
         try:
             # _preload_content=False works around kubernetes-client/python#547
@@ -879,6 +1028,9 @@ class TsScheduler:
                 if self._cluster is not None and self._bandwidth_ready():
                     with self._lock:
                         self.engine.run_tick(self._cluster)
+                        if isinstance(self.policy, ForecastPolicy) and self.policy.changed:
+                            self._dirty = True
+                            self.policy.changed = False
             except Exception as e:
                 print(f"[SCHED] tick error: {e}")
             time.sleep(TICK_INTERVAL_S)
@@ -886,10 +1038,54 @@ class TsScheduler:
     # ------------------------------------------------------------------
     # Run
     # ------------------------------------------------------------------
+    def _recover_workflows(self):
+        """Reconstruct live DAG progress without rebinding or relearning completed Pods."""
+        workflows = self._workflow_api.list_namespaced_custom_object(
+            group="ts.io", version="v1", namespace=NAMESPACE, plural="workflows")
+        for obj in workflows["items"]:
+            if (obj.get("status") or {}).get("state") not in ("FINISHED", "FAILED"):
+                self._sync_owner(obj)
+        if not self._priorities:
+            return
+        owners = ",".join(name for name, _ in self._priorities.values())
+        for pod in self.core.list_namespaced_pod(
+                namespace=NAMESPACE, label_selector=f"ts.io/workflow in ({owners})").items:
+            if pod.spec.scheduler_name != SCHEDULER_NAME or not pod.spec.node_name:
+                continue
+            if not any(ref.uid in self._priorities for ref in pod.metadata.owner_references or []):
+                continue
+            self._on_pending_pod(pod)
+            name = pod.metadata.name
+            if name not in self._pending_pods:
+                continue
+            self._pending_pods.pop(name)
+            self._enqueued_pods.discard(name)
+            self.queue.remove_tasks({name})
+            task = self._find_task(name)
+            task.assigned_node_id = pod.spec.node_name
+            if pod.status.phase in ("Succeeded", "Failed"):
+                task.state = TaskState.FINISHED if pod.status.phase == "Succeeded" else TaskState.FAILED
+                continue
+            task.state = TaskState.RUNNING
+            task.start_time = pod.status.start_time.timestamp() if pod.status.start_time else time.time()
+            self._bound_pods.add(name)
+            template = self.templates[task.workflow_instance_id].tasks[task.task_template_id]
+            for node in self._cluster.nodes:
+                if node.node_id == task.assigned_node_id:
+                    node.register_task(task.task_template_id, name,
+                                       self.store.get_expected_runtime(task.task_template_id, node.node_id),
+                                       template.cpu_request, template.memory_request)
+                    node.active_tasks[name].start_time = task.start_time
+        # Reconcile the initial untracked-Pod charge against adopted reservations.
+        self.refresh_cluster_state()
+
     def run(self):
         self._load_profiles()
         self.refresh_cluster_state()
 
+        if self._workflow_api is not None:
+            self._recover_workflows()
+            threading.Thread(target=self._watch_priorities, daemon=True).start()
         threading.Thread(target=self._watch_pods, daemon=True).start()
         threading.Thread(target=self._watch_completions, daemon=True).start()
         threading.Thread(target=self._cluster_refresh_loop, daemon=True).start()

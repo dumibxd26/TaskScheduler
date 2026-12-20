@@ -81,6 +81,8 @@ class _WorkflowState:
         self.namespace: str = wf_obj["metadata"]["namespace"]
         self.generation: int = wf_obj["metadata"].get("generation", 0)
         self.priority: str = wf_obj["spec"].get("priority", "BATCH")
+        self.paused = wf_obj["spec"].get("paused", False)
+        self.retry_limit = wf_obj["spec"].get("retryLimit", 0)
         self.preemptable: bool = wf_obj["spec"].get("preemptable", True)
         self.workflow_class: str = wf_obj["spec"].get("workflowClass", "BATCH")
         self.tasks: Dict[str, _TaskState] = {}
@@ -98,6 +100,25 @@ class _WorkflowState:
         self.finished_at: Optional[str] = None
         self.message: str = ""
         self.final_status_pushed = False
+        status = wf_obj.get("status") or {}
+        if status.get("state") in ("FINISHED", "FAILED"):
+            self.state = status["state"]
+            self.final_status_pushed = True
+        if status.get("admittedAt"):
+            self.admitted_at = status["admittedAt"]
+        self.started_at = status.get("startedAt") or None
+        for saved in status.get("tasks", []):
+            if saved["name"] in self.tasks:
+                task = self.tasks[saved["name"]]
+                task.attempts = saved.get("attempts", 0)
+                task.ready_at = saved.get("readyAt") or None
+
+    def update_priority(self, obj: dict) -> None:
+        generation = obj["metadata"].get("generation", 0)
+        if generation > self.generation:
+            self.priority = obj["spec"].get("priority", "BATCH")
+            self.paused = obj["spec"].get("paused", False)
+            self.generation = generation
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -176,9 +197,18 @@ class WorkflowController:
                     except (TypeError, ValueError):
                         size = 0
                 edges.append([parent.name, task.name, kind, size])
+        resources = {}
+        for task in wf.tasks.values():
+            spec = self._get_template(task.template_name)
+            if spec:
+                resources[task.template_name] = {
+                    key: spec[key] for key in (
+                        "cpuRequest", "memoryRequest", "image", "compatibleNodeTypes",
+                        "taskClass", "gangGroupId", "expectedOutputBytes") if key in spec}
         return {
             "tasks": {name: task.template_name for name, task in wf.tasks.items()},
             "edges": edges,
+            "resources": resources,
         }
 
     def _gang_size(self, wf: _WorkflowState, gang_id: str) -> int:
@@ -307,6 +337,26 @@ class WorkflowController:
                                  path="/var/lib/ts-data",
                                  type="DirectoryOrCreate")),
         ]
+        env.append(client.V1EnvVar(
+            name="TS_REPLICATE_INPUTS", value_from=client.V1EnvVarSource(
+                field_ref=client.V1ObjectFieldSelector(
+                    field_path="metadata.annotations['ts.scheduler/replicate-inputs']"))))
+        claim = os.environ.get("TS_CHECKPOINT_CLAIM")
+        input_claim = os.environ.get("TS_INPUT_CLAIM")
+        if input_claim and (tmpl_spec.get("env") or {}).get("TS_REQUIRES_INPUT") == "true":
+            volumes.append(client.V1Volume(
+                name="workflow-input", persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(
+                    claim_name=input_claim, read_only=True)))
+            mounts.append(client.V1VolumeMount(name="workflow-input", sub_path=wf.uid,
+                                               mount_path="/ts-input", read_only=True))
+            env.append(client.V1EnvVar(name="TS_INPUT_FILE", value="/ts-input/input.bin"))
+        if tmpl_spec.get("checkpointable") and claim:
+            volumes.append(client.V1Volume(
+                name="checkpoints", persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(
+                    claim_name=claim)))
+            mounts.append(client.V1VolumeMount(name="checkpoints", mount_path="/ts-checkpoints"))
+            env.append(client.V1EnvVar(name="TS_CHECKPOINT_DIR",
+                                       value=f"/ts-checkpoints/{wf.uid}/{pod_name}"))
 
         container = client.V1Container(
             name="worker",
@@ -397,6 +447,8 @@ class WorkflowController:
     def _reconcile_workflow(self, wf: _WorkflowState):
         """Create pods for any task whose parents are FINISHED."""
         for task in wf.tasks.values():
+            if wf.paused:
+                break
             if not self._is_task_ready(task, wf):
                 continue
             tmpl = self._get_template(task.template_name)
@@ -433,6 +485,11 @@ class WorkflowController:
                     # DELETED event for a terminating Pod resets the task.
                     task.pod_name = pod.metadata.name
                     task.state = "READY"
+                    existing = self.core.read_namespaced_pod(pod.metadata.name, wf.namespace)
+                    if not any(ref.uid == wf.uid for ref in existing.metadata.owner_references or []):
+                        raise ValueError(f"Pod {pod.metadata.name} is not owned by {wf.name}")
+                    task.attempts = max(task.attempts, 1)
+                    self._on_pod_event(existing)
                 else:
                     print(f"[CTRL] create pod failed: {e.reason}")
                     task.state = "FAILED"
@@ -541,6 +598,14 @@ class WorkflowController:
                     print(f"[CTRL] Task '{wf.name}/{task.name}' FINISHED "
                           f"on {task.node_name} outputs={list(task.outputs)}")
             elif phase == "Failed" and task.state not in ("FINISHED", "FAILED"):
+                if wf.retry_limit and task.attempts <= wf.retry_limit:
+                    print(f"[CTRL] Retrying failed task {wf.name}/{task.name} "
+                          f"after attempt {task.attempts}")
+                    self.core.delete_namespaced_pod(
+                        name=pod.metadata.name, namespace=wf.namespace,
+                        body=client.V1DeleteOptions(preconditions=client.V1Preconditions(
+                            uid=pod.metadata.uid)))
+                    return
                 task.state = "FAILED"
                 task.finished_at = _now_iso()
                 print(f"[CTRL] Task '{wf.name}/{task.name}' FAILED on {task.node_name}")
@@ -646,6 +711,8 @@ class WorkflowController:
                                     self.workflows[uid] = _WorkflowState(obj)
                                     print(f"[CTRL] Admitted workflow "
                                           f"'{obj['metadata']['name']}'")
+                                else:
+                                    self.workflows[uid].update_priority(obj)
                             elif etype == "DELETED":
                                 self.workflows.pop(uid, None)
                                 print(f"[CTRL] Workflow "

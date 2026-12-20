@@ -42,11 +42,13 @@ class PreemptionPlanner:
                  max_per_node_per_min: int = MAX_PREEMPTIONS_PER_NODE_PER_MIN,
                  max_per_task: int = MAX_PREEMPTIONS_PER_TASK,
                  near_completion_s: float = NEAR_COMPLETION_THRESHOLD_S,
-                 min_runtime_s: float = MIN_RUNTIME_BEFORE_PREEMPT_S):
+                 min_runtime_s: float = MIN_RUNTIME_BEFORE_PREEMPT_S,
+                 cost_aware: bool = False):
         self.max_per_node_per_min = max_per_node_per_min
         self.max_per_task = max_per_task
         self.near_completion_s = near_completion_s
         self.min_runtime_s = min_runtime_s
+        self.cost_aware = cost_aware
         # node_id -> list of (timestamp) of recent preemptions
         self._recent: Dict[str, List[float]] = defaultdict(list)
         # Victims already promised to an earlier queued task in this tick.
@@ -148,11 +150,14 @@ class PreemptionPlanner:
             if not evictable:
                 continue
 
-            # Greedy: try evicting the cheapest victims until we free enough.
-            # Sort by estimated_remaining (ascending — evict the one with most
-            # remaining work last, because it's cheapest to lose a task that's
-            # just started).
-            evictable.sort(key=lambda rt: rt.elapsed)
+            def lost_work(rt):
+                task = self._find_victim_workflow(rt.task_instance_id, state).task_instances[
+                    rt.task_instance_id]
+                if self.cost_aware and task.last_checkpoint_at is not None:
+                    return min(rt.elapsed, max(0, now - task.last_checkpoint_at))
+                return rt.elapsed
+
+            evictable.sort(key=lost_work)
             freed_cpu = node.free_cpu
             freed_mem = node.free_memory
             victims = []
@@ -169,6 +174,15 @@ class PreemptionPlanner:
                     and freed_mem >= task_tmpl.memory_request
                     and victims
                     and len(victims) <= budget):
+                cost = sum(lost_work(v) for v in victims)
+                if self.cost_aware:
+                    # Never spend more in discarded work than the expected
+                    # wait for the next slot on any compatible worker.
+                    waits = [rt.estimated_remaining for worker in state.cluster.nodes
+                             if worker.node_type in task_tmpl.compatible_node_types
+                             for rt in worker.active_tasks.values()]
+                    if not waits or any(t is None or t <= cost for t in waits):
+                        continue
                 actions = [
                     PreemptAction(
                         victim_task_instance_id=v.task_instance_id,
@@ -176,14 +190,14 @@ class PreemptionPlanner:
                     )
                     for v in victims
                 ]
-                candidates.append((node, actions))
+                candidates.append((node, actions, cost if self.cost_aware else 0))
 
         if not candidates:
             return None
 
         # Pick the node where we evict fewest victims (stable by node id).
-        best_node, best_actions = min(
-            candidates, key=lambda x: (len(x[1]), x[0].node_id))
+        best_node, best_actions, _ = min(
+            candidates, key=lambda x: (x[2], len(x[1]), x[0].node_id))
         self._planned_by_node[best_node.node_id] += len(best_actions)
         self._planned_victims.update(
             action.victim_task_instance_id for action in best_actions)

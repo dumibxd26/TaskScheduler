@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from threading import RLock
 from types import SimpleNamespace
 
+from controlplane.controller.main import WorkflowController, _WorkflowState
 from controlplane.scheduler.main import TsScheduler
 from models.cluster import ClusterScenario, Node
 from models.enums import (
@@ -16,6 +17,66 @@ from services.data_placement import DataPlacement
 from services.observer import ExecutionObserver
 from services.queue_manager import QueueManager
 from services.transfer_prediction import TransferPredictor
+
+
+def test_live_workflow_priority_reorders_queued_and_future_tasks_without_eviction(monkeypatch):
+    import controlplane.scheduler.main as live
+
+    bindings = []
+    core = SimpleNamespace(create_namespaced_pod_binding=lambda **kw: bindings.append(kw["name"]))
+    monkeypatch.setattr(live.config, "load_incluster_config", lambda: None)
+    monkeypatch.setattr(live.client, "CoreV1Api", lambda: core)
+    monkeypatch.setattr(live.client, "CustomObjectsApi", object)
+    monkeypatch.setenv("TS_POLICY", "workflow-rr")
+    monkeypatch.setenv("TS_WORKFLOW_POLICIES", '{"a":"heft","b":"eft"}')
+    monkeypatch.setenv("TS_TRANSFER_PREDICTOR", "off")
+    scheduler = TsScheduler()
+    worker = Node("worker", NodeType.GENERAL, 2, 1024, 2, 1024)
+    scheduler._cluster = ClusterScenario("test", "", "", nodes=[worker])
+    controller = WorkflowController.__new__(WorkflowController)
+    template = {"taskClass": "CPU_BOUND", "cpuRequest": "1",
+                "memoryRequest": "128Mi", "image": "example:v1"}
+
+    def resource(name, priority="BATCH", generation=1):
+        return {
+            "metadata": {"uid": f"uid-{name}", "name": name,
+                         "namespace": "default", "generation": generation},
+            "spec": {"priority": priority, "tasks": [
+                {"name": f"task-{i}", "template": "t"} for i in range(3)]},
+        }
+
+    def pods(name):
+        workflow = _WorkflowState(resource(name))
+        return [controller._build_pod(workflow, task, template, {})
+                for task in workflow.tasks.values()]
+
+    a, b = pods("a"), pods("b")
+    scheduler._on_pending_pod(a[0])  # Pod arrives before its Workflow watch event.
+    scheduler._sync_owner(resource("a"))
+    scheduler._sync_owner(resource("b"))
+    scheduler._on_pending_pod(b[0])
+    scheduler.engine.run_tick(scheduler._cluster)
+    assert bindings == [a[0].metadata.name, b[0].metadata.name]
+    scheduler._on_pending_pod(a[1])
+    scheduler._on_pending_pod(b[1])
+    scheduler._sync_owner(resource("b", "CRITICAL", 2))
+    scheduler._on_pending_pod(b[2])  # Old BATCH annotation must not undo the edit.
+    assert not scheduler.engine.run_tick(scheduler._cluster).preempt
+    assert set(worker.active_tasks) == set(bindings)
+    worker.unregister_task(a[0].metadata.name)
+    placed, = scheduler.engine.run_tick(scheduler._cluster).place
+    assert placed.task_instance_id == b[1].metadata.name
+    assert placed.prediction["workflow_policy"] == "eft"
+    assert placed.prediction["effective_priority"] == "CRITICAL"
+    scheduler._sync_owner(resource("b", "BEST_EFFORT", 3))
+    worker.unregister_task(b[1].metadata.name)
+    scheduler.engine.run_tick(scheduler._cluster)
+    assert bindings[-1] == a[1].metadata.name
+    remaining, = scheduler.queue.task_entries
+    assert remaining.effective_priority == PriorityClass.BEST_EFFORT
+    assert b[0].metadata.name in worker.active_tasks
+    scheduler._remove_owner("uid-b")
+    assert not scheduler.queue.task_entries
 
 
 def test_completion_releases_capacity_and_updates_original_task():

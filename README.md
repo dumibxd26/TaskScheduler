@@ -366,7 +366,90 @@ kubectl -n ts-system logs deployment/ts-scheduler --tail=20   # prints "Policy: 
 
 Live policy names: `kube-default`, `legacy-v1`, `legacy-tuned`, `eft`,
 `heft`, `heft-ra`, `heft-ra-cap`, `adaptive`, `adaptive-no-preempt`, `calibrate`
-(`legacy` is an alias of `legacy-v1`).
+and `workflow-rr` (`legacy` is an alias of `legacy-v1`).
+
+### Per-workflow scheduling and live priority changes
+
+`workflow-rr` is opt-in and non-preemptive. Rebuild and load the control-plane
+image and apply the updated RBAC before starting a run. The scheduler needs
+`list` and `watch` on `workflows.ts.io` in the workload namespace. Configure
+the scheduler before submitting workflows (Bash):
+
+```bash
+kubectl -n ts-system set env deployment/ts-scheduler TS_POLICY=workflow-rr \
+  'TS_WORKFLOW_POLICIES={"pipeline":"eft","report":"heft","*":"heft-ra-cap"}'
+kubectl -n ts-system rollout status deployment/ts-scheduler
+```
+
+Keys are exact Workflow names; `*` is the fallback (default `heft-ra-cap`).
+The other supported choice is `adaptive-no-preempt`. Assignments are fixed
+by the administrator at startup, not selected by a forecast. The scheduler
+considers higher effective priorities first. Within a priority it alternates
+workflows, one feasible task or complete gang per turn. A blocked task does
+not prevent backfilling. All policies see the same remaining CPU, memory and
+transfer reservations. Successful bindings advance the rotation across ticks.
+Waiting tasks gain one tier every 60 seconds up to `REAL_TIME_HIGH`. A manual
+priority change resets this aging timer but preserves FIFO order. `CRITICAL`
+is never granted automatically; continuous critical traffic can still delay
+other workflows.
+
+To promote or demote an existing Workflow without restarting its Pods:
+
+```bash
+kubectl -n default patch workflows.ts.io pipeline --type=merge -p '{"spec":{"priority":"CRITICAL"}}'
+kubectl -n default patch workflows.ts.io pipeline --type=merge -p '{"spec":{"priority":"BATCH"}}'
+```
+
+The scheduler watches the owning Workflow by UID. Once it observes the
+change, queued and future tasks use the new priority at the next decision;
+already bound Pods continue. `[PRIORITY]` logs changes to admitted workflows.
+`[PREDICT]` records `workflow_policy` and `effective_priority`. This does not
+edit Kubernetes Pod priority classes or guarantee an immediate free slot.
+Restrict Workflow patch access to trusted operators; the CRD enum validates
+priority names but does not authorize users by priority level.
+
+The benchmark runner accepts `--policies workflow-rr heft-ra-cap` with
+`--workflow-policies '{"dag-pipeline":"eft","dag-parallel":"adaptive-no-preempt"}'`.
+Use names from the batch YAML, not trial-specific generated names. The default
+matrix still runs only fixed policies.
+
+### Forecast-based workflow policy selection
+
+Use `TS_POLICY=fwps-shadow` to log decisions while running the fallback,
+or `fwps` to apply them. On first ready work, each candidate (EFT, HEFT,
+HEFT-RA-cap and Adaptive-NP) replays the same known DAGs, placements,
+remaining work, priority tiers, reservations and links. Only the incoming
+workflow changes assignment. No future arrivals are assumed. These are
+estimates, not guarantees or replacements for measured policy comparisons.
+`[FWPS]` logs scores, remaining times by workflow, selected and recommended
+policy, trigger, elapsed time and fallback reason.
+
+| Setting | Behaviour |
+|---|---|
+| `TS_OBJECTIVE` | `global` (sum of remaining times), `self`, `makespan`, `balanced` (half self, half mean), `network` (new remote bytes), `fairness` (worst response/critical path), `deadline` (total tardiness for specified deadlines) |
+| `TS_ARBITRATION` | `round-robin`, `weighted-fair` (CPU service divided by `spec.weight`), `shortest-path` (remaining ready-path rank); priority tiers take precedence |
+| `TS_FORECAST_BUDGET_MS`, `TS_FORECAST_MARGIN` | Soft per-admission budget (100 ms) and minimum improvement (0.05). Incomplete, under-sampled, drifting or ambiguous forecasts keep the existing policy, initially HEFT-RA-cap. |
+| `TS_REFORECAST=on` | Reconsider queued work after priority, worker-set or >30% link changes with a ten-second cooldown. Already running tasks stay put. |
+| `TS_INTERFERENCE_BUDGET` | Maximum relative delay to another workflow versus the incumbent. `TS_POLICY=ibws` defaults to 0.10. |
+
+Set `spec.deadlineSeconds` relative to submission. `spec.paused` stops new
+Pod creation and, with shared arbitration, dispatch of queued Pods. Retry
+failed tasks only if safe to repeat (`spec.retryLimit`, default zero).
+`adaptive-cost` charges discarded work before priority eviction. The fixed
+iteration CPU example supports saved progress when `checkpointable` and
+`TS_CHECKPOINT_CLAIM` are configured with a shared writable PVC. Other
+containers must implement their own recovery; node-local output loss is
+not automatically repaired.
+
+Additional experimental live policies: `peft` (optimistic successor table),
+`adaptive-ra-cap`, `tows` (bounded wait for an input-local slot), `iamp`
+(one-step displacement cost), `fapr` (fan-out lookahead and one Linux
+worker-local replica per producer URL), and `iadcs` (combined variant).
+These are research prototypes, not claims of novelty or speedup.
+
+See [dashboard and CLI](clientapp/README.md), [Helm and physical lab](charts/ts-scheduler/README.md)
+and [development/held-out experiments](experiments/k8s/README.md) for deployment,
+dynamic priority, native Kubernetes comparisons and measured selection regret.
 
 ### Transfer prediction
 
@@ -403,8 +486,12 @@ lock and records `[TRANSFER_ETA]` revisions separately. Short copies may have
 no intermediate reading. Fresh rates from concurrent copies are aggregated;
 without them the scheduler uses directed probes and the last 20 successful
 single-source observations per link. Overlapping observations form one busy
-period. History survives inventory refreshes but resets on scheduler restart
-so benchmark trials do not train each other.
+period. Completed observations and UID-bound FWPS choices are saved alongside
+profiles. Benchmark trials use separate copies of the same calibration. Set
+`TS_PROBE_SIZES_MIB=1,8,32` on the probe for multi-size calibration and
+`TS_CONTEXTUAL_PREDICTIONS=on` on the scheduler for load and image-aware
+estimates. The logged uncertainty describes sample spread, not a calibrated
+confidence interval.
 
 On a dedicated validation cluster, pass `--transfer-predictor shadow` to
 `run_k8s_experiment.py` first. To score one or more saved experiment files:

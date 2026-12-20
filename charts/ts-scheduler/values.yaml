@@ -3,7 +3,13 @@
 # Override with --set or a -f values.yaml file.
 # ─────────────────────────────────────────────────────────────────────────
 
-namespace: ts-system
+# Install into ts-system with --namespace ts-system --create-namespace.
+# Empty uses local images; otherwise prefix all repositories, e.g. registry.example.org/lab
+registry: ""
+
+# Empty allows Kind or K3s to place control-plane pods without assuming the
+# value of node-role.kubernetes.io/control-plane ("" on Kind, "true" on K3s).
+nodeSelector: {}
 
 # Namespace where user Workflow/TaskTemplate CRDs live (and where the
 # scheduler's profile ConfigMap is written).
@@ -15,8 +21,18 @@ scheduler:
     tag: v1
     pullPolicy: IfNotPresent
   # legacy is a compatibility alias for legacy-v1.
-  policy: adaptive          # adaptive | legacy-v1 | legacy-tuned | legacy
+  policy: adaptive
+  workflowPolicies: {}
+  objective: global
+  arbitration: round-robin
+  transferPredictor: "off"
+  contextualPredictions: "off"
+  reforecast: "off"
+  transferLearning: false
+  bandwidthWaitSeconds: 600
+  randomSeed: 0
   tickIntervalS: 1.0
+  persistIntervalSeconds: 60
   profilePath: /data/profiles_learned.json
   profileConfigMap: ts-scheduler-profiles
   resources:
@@ -27,6 +43,9 @@ scheduler:
     size: 100Mi
 
 controller:
+  # Existing ReadWriteMany claim in workloadNamespace; not the scheduler's RWO PVC.
+  checkpointClaim: ""
+  inputClaim: ""
   image:
     repository: ts-control-plane
     tag: v1
@@ -41,8 +60,7 @@ fileserver:
     repository: ts-fileserver
     tag: v1
     pullPolicy: IfNotPresent
-  port: 8080
-  hostPath: /var/lib/ts-data
+  # Port 8080 and /var/lib/ts-data are fixed by nginx and the controller.
   resources:
     requests: { cpu: "50m",  memory: "64Mi" }
     limits:   { cpu: "200m", memory: "256Mi" }
@@ -54,6 +72,9 @@ bwProbe:
     tag: v1
     pullPolicy: IfNotPresent
   intervalSeconds: 600
+  staggerSeconds: 60
+  # Optional comma-separated MiB sizes, e.g. "1,8,32".
+  sizesMiB: ""
   timeoutSeconds: 60
   resources:
     requests: { cpu: "20m", memory: "32Mi" }
@@ -69,3 +90,20 @@ thermal:
   resources:
     requests: { cpu: "10m", memory: "32Mi" }
     limits:   { cpu: "100m", memory: "64Mi" }
+
+taskTemplates:
+  enabled: false
+  pullPolicy: IfNotPresent
+
+client:
+  enabled: false
+  image:
+    repository: ts-client
+    tag: latest
+    pullPolicy: IfNotPresent
+  existingSecret: ts-client-auth
+  inputClaim: ""
+  artifactClaim: ""
+  resources:
+    requests: { cpu: "50m", memory: "64Mi" }
+    limits:   { cpu: "500m", memory: "256Mi" }

@@ -97,7 +97,8 @@ class SchedulerEngine:
         self.runner.profile_store.decay_failures()
 
         # 4. Build state and delegate to the policy.
-        sorted_tasks = self.queue.get_sorted_tasks()
+        sorted_tasks = self.queue.get_sorted_tasks(
+            age_background=isinstance(self.policy, Policy) and self.policy.age_background)
         now = self.clock()
         predictor = self.transfer_predictor
         plan = predictor.begin(cluster_scenario, now) if predictor else None
@@ -164,6 +165,8 @@ class SchedulerEngine:
             result = BIND_OK
             if self.bind_task is not None:
                 result = self.bind_task(place.task_instance_id, place.node_id)
+            if isinstance(self.policy, Policy):
+                self.policy.binding_result(place, result == BIND_OK)
             if result != BIND_OK:
                 node = nodes_by_id.get(place.node_id)
                 if node is not None:
@@ -217,4 +220,5 @@ class SchedulerEngine:
                     link = (item["producer"], action.node_id)
                     item["estimated_bytes_s"] = plan.bandwidth(*link)
                     item["samples"] = len(predictor.history.get(link, ()))
+                    item.update(predictor.diagnostics(*link))
             print(f"[PREDICT] '{pod}' {json.dumps(record, sort_keys=True)} at={state.now:.3f}")

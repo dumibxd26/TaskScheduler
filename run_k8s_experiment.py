@@ -1,4 +1,4 @@
-"""Run the same-host Kind validation protocol for one cluster profile.
+"""Run repeated live Kubernetes workflow trials for one cluster profile.
 
 Protocol (per profile):
 
@@ -29,6 +29,7 @@ import re
 import statistics
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,8 +39,16 @@ from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream
 
+from experiments.k8s.native import (
+    NATIVE_POLICY, controller_setting, native_controller, slot_requirements, verify_pod,
+    worker_slots,
+)
+from models.enums import PriorityClass
+from services.fwps import CANDIDATES, OBJECTIVES
+from services.policy import LIVE_POLICIES
 from services.scheduler import legacy_weights_for_policy
 from services.transfer_prediction import MODES as TRANSFER_MODES
+from services.workflow_policy import WorkflowRoundRobinPolicy
 
 
 GROUP = "ts.io"
@@ -54,6 +63,9 @@ SUPPORTED_POLICIES = (
     "kube-default", "legacy-v1", "legacy-tuned", "eft", "heft", "heft-ra",
     "heft-ra-cap", "adaptive-no-preempt", "adaptive",
 )
+OPT_IN_POLICIES = (NATIVE_POLICY, *(p for p in LIVE_POLICIES
+                                   if p not in (*SUPPORTED_POLICIES, "legacy", "calibrate")))
+ARBITRATIONS = ("round-robin", "weighted-fair", "shortest-path")
 # Scheduler log lines that signal a problem anywhere in the scheduler, not
 # tied to one Pod; they carry no trial prefix and must not be filtered out.
 SCHEDULER_ERROR_MARKERS = (
@@ -98,6 +110,20 @@ def percentile(values, fraction):
     return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
 
 
+def bandwidth_ready(nodes):
+    names = {node.metadata.name for node in nodes}
+    for node in nodes:
+        annotations = node.metadata.annotations or {}
+        for peer in names - {node.metadata.name}:
+            try:
+                rate = float(annotations.get(f"ts.io/bw-from-{peer}", 0))
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(rate) or rate <= 0:
+                return False
+    return bool(names)
+
+
 def trial_schedule(batches, policies, repetitions, seed):
     """Seeded random order of every (batch, policy) pair per repetition."""
     rng = random.Random(seed)
@@ -113,6 +139,22 @@ def load_batches(path):
     document = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if document.get("schema_version") != 1:
         raise ValueError("unsupported batch schema_version")
+    delay = float(document.get("priority_delay_s", 0))
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError("priority_delay_s must be non-negative")
+    for batch in document["batches"].values():
+        arrivals = {w["name"]: w.get("arrival", "start") for w in batch["workflows"]}
+        if len(arrivals) != len(batch["workflows"]) or not arrivals:
+            raise ValueError("batch must have unique workflow names")
+        if not set(arrivals.values()) <= {"start", "delayed"}:
+            raise ValueError("unknown arrival")
+        for change in batch.get("priority_changes", []):
+            target = change["workflow"]
+            offset = float(change["at_s"])
+            if (target not in arrivals or change["priority"] not in PriorityClass.__members__
+                    or not math.isfinite(offset)
+                    or offset < (delay if arrivals[target] == "delayed" else 0)):
+                raise ValueError(f"invalid priority change: {change}")
     return document
 
 
@@ -133,6 +175,7 @@ def workflow_body(name, workflow, run_id, trial_id, batch, policy):
         },
         "spec": {
             "priority": workflow["priority"],
+            **{key: workflow[key] for key in ("weight", "deadlineSeconds") if key in workflow},
             "preemptable": bool(workflow.get("preemptable", True)),
             "workflowClass": workflow.get("workflow_class", "BATCH"),
             "tasks": [
@@ -150,6 +193,28 @@ def batch_bodies(document, batch, run_id, trial_id, policy):
         bodies.append((workflow.get("arrival", "start"),
                        workflow_body(name, workflow, run_id, trial_id, batch, policy)))
     return bodies
+
+
+def trial_assignments(bodies, assignments):
+    """Translate stable batch workflow names into this trial's generated CRD names."""
+    result = {}
+    if "*" in assignments:
+        result["*"] = assignments["*"]
+    for _, body in bodies:
+        metadata = body["metadata"]
+        shape = metadata["labels"]["ts.io/experiment-shape"]
+        if shape in assignments:
+            result[metadata["name"]] = assignments[shape]
+    return result
+
+
+def holdout_assignments(batch, target, candidate):
+    """Keep other workflows on the shadow control arm; vary just one assignment."""
+    shapes = [w["name"] for w in batch["workflows"]]
+    target = target or shapes[0]
+    if target not in shapes:
+        raise ValueError(f"unknown shadow target: {target}")
+    return {name: candidate if name == target else "heft-ra-cap" for name in shapes}
 
 
 def calibration_bodies(templates, workers, run_id, samples=CALIBRATION_SAMPLES):
@@ -197,9 +262,20 @@ def parse_scheduler_events(log_text, prefix):
     """Bind, prediction, hold, and preemption events (cluster-clock epochs) for a trial."""
     binds, preemptions, errors, scheduler_errors, completions = [], [], [], [], []
     predictions, updates, holds, transfers = [], [], {}, []
+    fwps = []
     for line in log_text.splitlines():
         if any(marker in line for marker in SCHEDULER_ERROR_MARKERS):
             scheduler_errors.append(line)
+        if line.startswith("[FWPS] "):
+            try:
+                record = json.loads(line.removeprefix("[FWPS] "))
+                if not isinstance(record, dict) or not isinstance(record.get("workflow"), str):
+                    raise ValueError
+                if record["workflow"].startswith(prefix):
+                    fwps.append(record)
+            except ValueError:
+                errors.append(line)
+            continue
         if prefix not in line:
             continue
         if line.startswith(("[PREDICT] {", "[TRANSFER_ETA] ")):
@@ -250,10 +326,13 @@ def parse_scheduler_events(log_text, prefix):
     return {"binds": binds, "preemptions": preemptions, "error_lines": errors,
             "scheduler_errors": scheduler_errors, "completions": completions,
             "predictions": predictions, "holds": list(holds.values()),
-            "transfers": transfers, "transfer_updates": updates}
+            "transfers": transfers, "transfer_updates": updates, "fwps": fwps}
 
 
 class KubernetesExperiment:
+    comparison = None
+    pod_scheduler = SCHEDULER_DEPLOYMENT
+
     def __init__(self, namespace, timeout_seconds, transfer_predictor="off"):
         config.load_kube_config()
         self.namespace = namespace
@@ -355,6 +434,21 @@ class KubernetesExperiment:
             if "node-type" in (node.metadata.labels or {})
         ]
 
+    def check_comparison(self, slot, *, native=False):
+        if not native:
+            controller_setting(self, SCHEDULER_NAMESPACE)
+        other = self.custom.list_namespaced_custom_object(
+            GROUP, VERSION, self.namespace, WORKFLOWS)["items"]
+        if other:
+            raise ValueError("kube-native requires a dedicated namespace without other workflows")
+        workers = worker_slots(self.core.list_node().items,
+                               self.core.list_pod_for_all_namespaces().items, slot)
+        comparison = {"slot": slot, "workers": workers}
+        if self.comparison and self.comparison != comparison:
+            raise ValueError("native comparison capacity or worker eligibility changed")
+        self.comparison = comparison
+        return comparison
+
     def refresh_bandwidth(self, interval_s=86400, timeout_seconds=900):
         """Run one fresh probe round, then keep the probe idle during trials.
 
@@ -391,17 +485,7 @@ class KubernetesExperiment:
         """Wait until every worker reports a measured rate from every peer."""
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
-            nodes = self.worker_nodes()
-            names = {node.metadata.name for node in nodes}
-            complete = True
-            for node in nodes:
-                annotations = node.metadata.annotations or {}
-                peers = {
-                    key.removeprefix("ts.io/bw-from-")
-                    for key in annotations if key.startswith("ts.io/bw-from-")}
-                if not (names - {node.metadata.name}) <= peers:
-                    complete = False
-            if complete:
+            if bandwidth_ready(self.worker_nodes()):
                 return
             time.sleep(5)
         raise TimeoutError("bandwidth annotations did not appear for all workers")
@@ -428,7 +512,8 @@ class KubernetesExperiment:
             raise
 
     def configure_scheduler(self, policy, seed, configmap, profile_path,
-                            transfer_learning=False):
+                            transfer_learning=False, workflow_policies=None,
+                            objective="global", arbitration="round-robin"):
         if transfer_learning and self.transfer_predictor != "off":
             raise ValueError("Select either legacy transfer learning or the transfer predictor")
         patch = {
@@ -444,6 +529,10 @@ class KubernetesExperiment:
                             "name": "scheduler",
                             "env": [
                                 {"name": "TS_POLICY", "value": policy},
+                                {"name": "TS_OBJECTIVE", "value": objective},
+                                {"name": "TS_ARBITRATION", "value": arbitration},
+                                {"name": "TS_WORKFLOW_POLICIES",
+                                 "value": json.dumps(workflow_policies or {}, sort_keys=True)},
                                 {"name": "TS_TRANSFER_PREDICTOR", "value": self.transfer_predictor},
                                 {"name": "TS_RANDOM_SEED", "value": str(seed)},
                                 {"name": "TS_PROFILE_PATH", "value": profile_path},
@@ -484,6 +573,8 @@ class KubernetesExperiment:
         configuration = {
             "pod": pod.metadata.name,
             "policy": policy,
+            "objective": objective,
+            "arbitration": arbitration,
             "transfer_predictor": self.transfer_predictor,
             "profile_configmap": configmap,
             "profile_path": profile_path,
@@ -493,13 +584,18 @@ class KubernetesExperiment:
         if policy.startswith("legacy"):
             configuration["legacy_weights"] = asdict(
                 legacy_weights_for_policy(policy))
+        if policy == "workflow-rr":
+            configuration["workflow_policies"] = workflow_policies or {}
         return configuration
 
     def wait_for_scheduler(self):
+        return self.wait_for_rollout(SCHEDULER_DEPLOYMENT)
+
+    def wait_for_rollout(self, name):
         deadline = time.monotonic() + self.timeout_seconds
         while time.monotonic() < deadline:
             deployment = self.apps.read_namespaced_deployment(
-                SCHEDULER_DEPLOYMENT, SCHEDULER_NAMESPACE)
+                name, SCHEDULER_NAMESPACE)
             desired = deployment.spec.replicas or 1
             status = deployment.status
             if (status.observed_generation == deployment.metadata.generation
@@ -508,7 +604,7 @@ class KubernetesExperiment:
                     and (status.replicas or 0) == desired):
                 pods = self.core.list_namespaced_pod(
                     SCHEDULER_NAMESPACE,
-                    label_selector="app.kubernetes.io/name=ts-scheduler",
+                    label_selector=f"app.kubernetes.io/name={name}",
                 ).items
                 ready = [
                     pod for pod in pods
@@ -522,11 +618,20 @@ class KubernetesExperiment:
                 if len(ready) == 1:
                     return ready[0]
             time.sleep(1)
-        raise TimeoutError("scheduler rollout did not become ready")
+        raise TimeoutError(f"{name} rollout did not become ready")
 
     def create_workflow(self, body):
         return self.custom.create_namespaced_custom_object(
             GROUP, VERSION, self.namespace, WORKFLOWS, body)
+
+    def change_priority(self, name, priority):
+        workflow = self.custom.patch_namespaced_custom_object(
+            GROUP, VERSION, self.namespace, WORKFLOWS, name,
+            {"spec": {"priority": priority}})
+        state = workflow.get("status", {}).get("state")
+        if state in ("FINISHED", "FAILED") or workflow["spec"]["priority"] != priority:
+            raise ValueError(f"missed priority change for {name}: {state}")
+        return state
 
     def wait_for_workflows(self, names):
         deadline = time.monotonic() + self.timeout_seconds
@@ -572,6 +677,12 @@ class KubernetesExperiment:
             if pod_name:
                 try:
                     pod = self.core.read_namespaced_pod(pod_name, self.namespace)
+                    if self.comparison:
+                        verify_pod(pod, self.comparison, self.pod_scheduler)
+                        resources = pod.spec.containers[0].resources
+                        record["resources"] = {"requests": resources.requests,
+                                               "limits": resources.limits}
+                    record["scheduler_name"] = pod.spec.scheduler_name
                     record["template"] = (pod.metadata.annotations or {}).get(
                         "ts.scheduler/task_template_id")
                     record["pod_phase"] = pod.status.phase
@@ -620,7 +731,7 @@ class KubernetesExperiment:
                 raise RuntimeError(f"Incomplete transfer predictions for {prefix}")
         return events
 
-    def cluster_metadata(self):
+    def cluster_metadata(self, profile=""):
         nodes = []
         for node in self.worker_nodes():
             labels = node.metadata.labels or {}
@@ -644,22 +755,36 @@ class KubernetesExperiment:
         return {
             "nodes": nodes,
             "evidence_scope": (
+                "physical K3s; see host mapping" if profile.startswith("physical") else
                 "single-host Kind worker containers with Docker cgroup caps, "
                 "emulated speeds, and tc-netem links; not independent machines"),
         }
 
 
-def run_workflows(experiment, timed_bodies, delay_seconds):
+def run_workflows(experiment, timed_bodies, delay_seconds, priority_changes=(), change_log=None):
     started = utc_now()
     names = []
-    for arrival, body in timed_bodies:
-        if arrival == "start":
-            experiment.create_workflow(body)
-            names.append(body["metadata"]["name"])
-    delayed = [body for arrival, body in timed_bodies if arrival != "start"]
-    if delayed:
-        time.sleep(delay_seconds)
-        for body in delayed:
+    by_shape = {body["metadata"]["labels"]["ts.io/experiment-shape"]: body["metadata"]["name"]
+                for _, body in timed_bodies}
+    actions = [(0 if arrival == "start" else delay_seconds, body)
+               for arrival, body in timed_bodies]
+    actions.extend((float(change["at_s"]), change) for change in priority_changes)
+    clock = time.monotonic()
+    delayed = False
+    for offset, body in sorted(actions, key=lambda action: action[0]):
+        if not priority_changes and offset and not delayed:
+            # Historical batches delay from the last initial submission.
+            clock, delayed = time.monotonic(), True
+        remaining = offset - (time.monotonic() - clock)
+        if remaining > 0:
+            time.sleep(remaining)
+        if "workflow" in body:
+            name = by_shape[body["workflow"]]
+            state = experiment.change_priority(name, body["priority"])
+            if change_log is not None:
+                change_log.append({**body, "name": name, "state": state,
+                                   "patched_at": utc_now(), "elapsed_s": time.monotonic() - clock})
+        else:
             experiment.create_workflow(body)
             names.append(body["metadata"]["name"])
     experiment.wait_for_workflows(names)
@@ -708,7 +833,7 @@ def calibrate(experiment, templates, run_id, seed, workers):
         profiles = experiment.read_profile_configmap(configmap)
         if profiles and all(template in profiles for template in templates):
             break
-    if not profiles:
+    if not profiles or not all(template in profiles for template in templates):
         raise RuntimeError("calibration profile was not persisted")
     return {
         "started_at": started,
@@ -723,7 +848,11 @@ def calibrate(experiment, templates, run_id, seed, workers):
 def load_resume_document(path: str, *, profile: str, seed: int, repetitions: int,
                          policies: list[str], batches: list[str],
                          transfer_predictor: str = "off",
-                         transfer_learning: bool = False) -> tuple[dict, list[tuple], int]:
+                         transfer_learning: bool = False,
+                         workflow_policies: dict[str, str] | None = None,
+                         objective="global", arbitration="round-robin", phase="development",
+                         shadow_target=None, namespace="default"
+                         ) -> tuple[dict, list[tuple], int]:
     output = Path(path)
     if not output.exists():
         raise ValueError(f"resume output does not exist: {output}")
@@ -740,9 +869,17 @@ def load_resume_document(path: str, *, profile: str, seed: int, repetitions: int
         raise ValueError("resume transfer-predictor setting differs from the saved protocol")
     if document.get("transfer_learning", False) != transfer_learning:
         raise ValueError("resume transfer-learning setting differs from the saved protocol")
+    if document.get("workflow_policies", {}) != (workflow_policies or {}):
+        raise ValueError("resume workflow policies differ from the saved protocol")
+    for key, value, default in (
+            ("objective", objective, "global"), ("arbitration", arbitration, "round-robin"),
+            ("phase", phase, "development"), ("shadow_target", shadow_target, None),
+            ("namespace", namespace, "default")):
+        if document.get(key, default) != value:
+            raise ValueError(f"resume {key} differs from the saved protocol")
     if document.get("completed_at") and not document.get("error"):
         raise ValueError("resume output is already complete")
-    if not document.get("calibration", {}).get("profiles_json"):
+    if not (document.get("calibration") or {}).get("profiles_json"):
         raise ValueError("resume output has no saved warm calibration")
     schedule = [tuple(row) for row in document.get("schedule", [])]
     expected_schedule = trial_schedule(batches, policies, repetitions, seed)
@@ -757,19 +894,38 @@ def load_resume_document(path: str, *, profile: str, seed: int, repetitions: int
                 trial.get("repetition"), trial.get("batch"), trial.get("policy")) != (
                     repetition, batch, policy):
             raise ValueError(f"resume trial {index} does not match the saved schedule")
-        if not trial.get("finished_at") or not trial.get("scheduler", {}).get("warm_profile_loaded"):
+        scheduler = trial.get("scheduler", {})
+        if scheduler.get("objective", "global") != objective and policy != NATIVE_POLICY:
+            raise ValueError(f"resume trial {index} has a different objective")
+        if scheduler.get("arbitration", "round-robin") != arbitration and policy != NATIVE_POLICY:
+            raise ValueError(f"resume trial {index} has a different arbitration")
+        if policy == NATIVE_POLICY:
+            if (scheduler.get("scheduler_name") != "default-scheduler"
+                    or not document.get("native_comparison")):
+                raise ValueError(f"resume trial {index} lacks native scheduler evidence")
+        elif not scheduler.get("warm_profile_loaded"):
             raise ValueError(f"resume trial {index} is incomplete or lacks a confirmed warm profile")
-        if any(workflow.get("state") != "FINISHED" for workflow in trial.get("workflows", [])):
+        if (not trial.get("finished_at") or not trial.get("workflows")
+                or any(workflow.get("state") != "FINISHED" for workflow in trial["workflows"])):
             raise ValueError(f"resume trial {index} contains an unfinished workflow")
     return document, schedule, len(trials)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", required=True,
-                        help="Kind profile name from clusters/kind_profiles.yaml")
+                        help="Kind profile name or physical-k3s")
     parser.add_argument("--policies", nargs="+", default=list(SUPPORTED_POLICIES),
-                        choices=SUPPORTED_POLICIES)
+                        choices=(*SUPPORTED_POLICIES, *OPT_IN_POLICIES),
+                        help="kube-native uses default-scheduler; kube-default is the TS proxy")
+    parser.add_argument("--objective", choices=OBJECTIVES, default="global")
+    parser.add_argument("--arbitration", choices=ARBITRATIONS, default="round-robin")
+    parser.add_argument("--phase", choices=("development", "final"), default="development")
+    parser.add_argument("--shadow-candidates", nargs="+", default=[], choices=CANDIDATES,
+                        help="Add separate fixed-assignment workflow-rr holdouts per candidate")
+    parser.add_argument("--shadow-target", help="Workflow shape to vary (default: first in batch)")
+    parser.add_argument("--workflow-policies", type=json.loads, default={},
+                        help="JSON mapping of batch workflow names to policies for workflow-rr")
     parser.add_argument("--batches", nargs="+", default=["priority", "dag"])
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--transfer-predictor", choices=TRANSFER_MODES, default="off",
@@ -784,37 +940,87 @@ def main():
                         help="continue a partial output from its saved calibration and trials")
     parser.add_argument("--transfer-learning", choices=("on", "off"), default="off",
                         help="use the legacy transfer learner instead of the transfer predictor")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     transfer_learning = args.transfer_learning == "on"
     if transfer_learning and args.transfer_predictor != "off":
         parser.error("--transfer-learning on requires --transfer-predictor off")
     if args.repetitions < 1:
         parser.error("--repetitions must be at least 1")
+    if args.phase == "final":
+        if args.repetitions < 3:
+            parser.error("final runs require at least 3 repetitions")
+        if not args.resume and Path(args.output).exists():
+            parser.error("refusing to overwrite a final run output")
+    if (len(set(args.policies)) != len(args.policies)
+            or len(set(args.batches)) != len(args.batches)):
+        parser.error("duplicate policies or batches")
+    if args.shadow_target and not args.shadow_candidates:
+        parser.error("--shadow-target requires --shadow-candidates")
 
     batches = load_batches(args.batch_file)
     for batch in args.batches:
         if batch not in batches["batches"]:
             parser.error(f"unknown batch {batch!r}")
+    if args.shadow_candidates:
+        if ("fwps-shadow" not in args.policies or len(args.shadow_candidates) < 2
+                or len(set(args.shadow_candidates)) != len(args.shadow_candidates)):
+            parser.error("--shadow-candidates requires fwps-shadow and >=2 distinct candidates")
+        try:
+            for candidate in args.shadow_candidates:
+                for batch in args.batches:
+                    WorkflowRoundRobinPolicy(holdout_assignments(
+                        batches["batches"][batch], args.shadow_target, candidate))
+                args.policies.append(f"holdout-{candidate}")
+        except ValueError as exc:
+            parser.error(str(exc))
+    if not isinstance(args.workflow_policies, dict):
+        parser.error("--workflow-policies must be a JSON object")
+    if args.workflow_policies:
+        if "workflow-rr" not in args.policies:
+            parser.error("--workflow-policies requires --policies workflow-rr")
+        known = {w["name"] for b in args.batches for w in batches["batches"][b]["workflows"]}
+        unknown = set(args.workflow_policies) - known - {"*"}
+        if unknown:
+            parser.error(f"unknown batch workflow names: {sorted(unknown)}")
+        try:
+            WorkflowRoundRobinPolicy(args.workflow_policies)
+        except ValueError as exc:
+            parser.error(str(exc))
+    template_docs = [doc for doc in yaml.safe_load_all(
+        Path(args.templates).read_text(encoding="utf-8")) if doc]
+    definitions = {name: batches["batches"][name] for name in args.batches}
+    template_names = [doc["metadata"]["name"] for doc in template_docs]
+    if any(task["template"] not in template_names for b in definitions.values()
+           for w in b["workflows"] for task in w["tasks"]):
+        parser.error("all batch tasks must reference templates in --templates")
+    slot = slot_requirements(template_docs) if NATIVE_POLICY in args.policies else None
     run_id = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
     if args.resume:
         document, schedule, start_index = load_resume_document(
             args.output, profile=args.profile, seed=args.seed,
             repetitions=args.repetitions, policies=args.policies, batches=args.batches,
-            transfer_predictor=args.transfer_predictor, transfer_learning=transfer_learning)
-    experiment = KubernetesExperiment(args.namespace, args.timeout_seconds, args.transfer_predictor)
-    templates = experiment.apply_tasktemplates(args.templates)
-    experiment.clean_experiment_objects()
-    experiment.refresh_bandwidth()
-    if args.resume:
-        if templates != document["templates"]:
+            transfer_predictor=args.transfer_predictor, transfer_learning=transfer_learning,
+            workflow_policies=args.workflow_policies, objective=args.objective,
+            arbitration=args.arbitration, phase=args.phase, shadow_target=args.shadow_target,
+            namespace=args.namespace)
+        if (template_names != document["templates"]
+                or template_docs != document.get("template_definitions", template_docs)):
             raise ValueError("resume task templates differ from the saved protocol")
-        expected_definitions = {name: batches["batches"][name] for name in args.batches}
-        if expected_definitions != document.get("batch_definitions"):
+        if definitions != document.get("batch_definitions"):
             raise ValueError("resume batch definitions differ from the saved protocol")
         if float(batches.get("priority_delay_s", 0)) != float(
                 document.get("priority_delay_seconds", 0)):
             raise ValueError("resume priority delay differs from the saved protocol")
         run_id = document["run_id"]
+    experiment = KubernetesExperiment(args.namespace, args.timeout_seconds, args.transfer_predictor)
+    experiment.clean_experiment_objects()
+    if slot:
+        comparison = experiment.check_comparison(slot)
+        if args.resume and comparison != document.get("native_comparison"):
+            raise ValueError("resume native comparison differs from the saved protocol")
+    templates = experiment.apply_tasktemplates(args.templates)
+    experiment.refresh_bandwidth()
+    if args.resume:
         history = document.setdefault("resume_history", [])
         history.append({
             "resumed_at": utc_now(), "completed_trials_before_resume": start_index,
@@ -835,16 +1041,24 @@ def main():
             "seed": args.seed,
             "repetitions": args.repetitions,
             "policies": args.policies,
+            "objective": args.objective,
+            "arbitration": args.arbitration,
+            "phase": args.phase,
+            "shadow_target": args.shadow_target,
+            "namespace": args.namespace,
+            "native_comparison": experiment.comparison,
+            "workflow_policies": args.workflow_policies,
             "batches": args.batches,
-            "batch_definitions": {name: batches["batches"][name] for name in args.batches},
+            "batch_definitions": definitions,
             "priority_delay_seconds": batches.get("priority_delay_s", 0),
             "transfer_learning": transfer_learning,
             "transfer_predictor": args.transfer_predictor,
             "templates": templates,
+            "template_definitions": template_docs,
             "schedule": [list(item) for item in schedule],
             "started_at": utc_now(),
             "completed_at": None,
-            "cluster": experiment.cluster_metadata(),
+            "cluster": experiment.cluster_metadata(args.profile),
             "calibration": None,
             "trials": [],
         }
@@ -862,33 +1076,67 @@ def main():
                 schedule[start_index:], start=start_index + 1):
             trial_id = f"t{index:03d}"
             configmap = f"ts-profiles-{run_id}-{trial_id}"
-            experiment.write_profile_configmap(configmap, warm_profiles)
-            scheduler = experiment.configure_scheduler(
-                policy, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json",
-                transfer_learning)
             bodies = batch_bodies(batches, batch, run_id, trial_id, policy)
-            started, workflows = run_workflows(
-                experiment, bodies, float(batches.get("priority_delay_s", 0)))
-            events = experiment.scheduler_events(f"{EXPERIMENT_PREFIX}{trial_id}-")
+            native = policy == NATIVE_POLICY
+            experiment.pod_scheduler = "default-scheduler" if native else SCHEDULER_DEPLOYMENT
+            if native:
+                scheduler = {"policy": policy, "scheduler_name": experiment.pod_scheduler,
+                             "warm_profile_loaded": False}
+            else:
+                experiment.write_profile_configmap(configmap, warm_profiles)
+                actual = policy
+                assignments = args.workflow_policies if policy == "workflow-rr" else {}
+                if policy.startswith("holdout-"):
+                    actual = "workflow-rr"
+                    assignments = holdout_assignments(
+                        definitions[batch], args.shadow_target, policy.removeprefix("holdout-"))
+                scheduler = experiment.configure_scheduler(
+                    actual, args.seed, configmap, f"/data/profiles-{run_id}-{trial_id}.json",
+                    transfer_learning, workflow_policies=trial_assignments(bodies, assignments),
+                    objective=args.objective, arbitration=args.arbitration)
+            changes = []
+            with native_controller(experiment, SCHEDULER_NAMESPACE) if native else nullcontext():
+                if slot:
+                    experiment.check_comparison(slot, native=native)
+                started, workflows = run_workflows(
+                    experiment, bodies, float(batches.get("priority_delay_s", 0)),
+                    definitions[batch].get("priority_changes", []), changes)
+                expected = {body["metadata"]["name"]: {t["name"] for t in body["spec"]["tasks"]}
+                            for _, body in bodies}
+                if slot and any(w["state"] != "FINISHED" or not w["tasks"]
+                                or {t["name"] for t in w["tasks"]} != expected[w["name"]]
+                                or any(t.get("collection_error") or not t.get("scheduler_name")
+                                       or t.get("pod_phase") != "Succeeded"
+                                       for t in w["tasks"]) for w in workflows):
+                    raise ValueError("incomplete matched scheduler evidence")
+                if native:
+                    events = parse_scheduler_events("", "")
+                    events["binds"] = [{"pod": t["pod_name"], "node": t["node_name"], "at": None}
+                                       for w in workflows for t in w["tasks"]]
+                else:
+                    events = experiment.scheduler_events(f"{EXPERIMENT_PREFIX}{trial_id}-")
+                finished = utc_now()
             document["trials"].append({
                 "trial_id": trial_id,
                 "repetition": repetition,
                 "batch": batch,
                 "policy": policy,
                 "started_at": started,
-                "finished_at": utc_now(),
+                "finished_at": finished,
                 "scheduler": scheduler,
                 "scheduler_events": events,
-                "preemptions": len(events["preemptions"]),
+                "priority_changes": changes,
+                "preemptions": None if native else len(events["preemptions"]),
                 "workflows": workflows,
                 **trial_summary(workflows),
             })
             write_results(args.output, document)
-            experiment.clean_experiment_objects()
+            if not native:
+                experiment.clean_experiment_objects()
             print(f"[{index}/{len(schedule)}] {batch}/{policy} rep {repetition}: "
                   f"makespan={document['trials'][-1]['makespan_seconds']:.2f}s "
                   f"mean_response={document['trials'][-1]['mean_response_seconds']:.2f}s "
-                  f"preemptions={len(events['preemptions'])}", flush=True)
+                  f"preemptions={document['trials'][-1]['preemptions']}", flush=True)
         document["completed_at"] = utc_now()
         write_results(args.output, document)
     except Exception as exc:

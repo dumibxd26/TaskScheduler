@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "registry": {"type": "string", "pattern": "^([^/ :]+(:[0-9]+)?(/[a-z0-9._-]+)*/?)?$"},
+    "workloadNamespace": {"type": "string", "minLength": 1},
+    "scheduler": {
+      "type": "object",
+      "properties": {
+        "policy": {"enum": [
+          "legacy", "legacy-v1", "legacy-tuned", "legacy-eight-factor", "eight-factor",
+          "adaptive", "adaptive-ect", "ect", "adaptive-no-preempt", "eft", "heft",
+          "heft-ra", "heft-ra-cap", "kube-default", "k8s-default", "calibrate",
+          "workflow-rr", "fwps", "fwps-shadow", "ibws", "adaptive-cost",
+          "peft", "adaptive-ra-cap", "tows", "iamp", "fapr", "iadcs"
+        ]},
+        "objective": {"enum": ["global", "self", "makespan", "fairness", "balanced", "network", "deadline"]},
+        "arbitration": {"enum": ["round-robin", "weighted-fair", "shortest-path"]},
+        "workflowPolicies": {
+          "type": "object",
+          "additionalProperties": {"enum": ["eft", "heft", "heft-ra-cap", "adaptive-no-preempt"]}
+        },
+        "transferPredictor": {"enum": ["off", "shadow", "on"]},
+        "contextualPredictions": {"enum": ["off", "on"]},
+        "reforecast": {"enum": ["off", "on"]},
+        "transferLearning": {"type": "boolean"},
+        "bandwidthWaitSeconds": {"type": "number", "minimum": 0}
+      }
+    }
+  }
+}

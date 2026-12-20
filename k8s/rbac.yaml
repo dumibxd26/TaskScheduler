@@ -49,7 +49,7 @@ subjects:
     name: ts-scheduler
     namespace: ts-system
 ---
-# Namespaced permission for the profile ConfigMap in the default workload
+# Namespaced permission for Workflow priority and the profile ConfigMap in the default workload
 # namespace. (Profiles are stored in the same namespace as the workloads.)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -57,6 +57,9 @@ metadata:
   name: ts-scheduler-profiles
   namespace: default
 rules:
+  - apiGroups: ["ts.io"]
+    resources: ["workflows"]
+    verbs: ["list", "watch"]
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "create", "update", "patch"]

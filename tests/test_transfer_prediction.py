@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from analyze_transfer_predictions import replay, summarize
@@ -59,6 +61,63 @@ def test_progress_uses_recent_deltas_and_rejects_stale_samples():
         model.update("pod", {"a": 201}, 7, now=7)
     model.update("pod", {"a": 200}, 8, now=8)
     assert not model.begin(cluster, 8).pulls
+
+
+def test_calibration_charges_one_setup_per_directed_source_even_across_ticks():
+    cluster = ClusterScenario("t", "", "", bandwidth_matrix={("b", "a"): 50})
+    model = TransferPredictor("on")
+    model.set_calibration({
+        ("a", "b"): [[10, 3], [20, 4], [40, 6]],  # 2s + bytes / 10
+        ("c", "b"): [[10, 2], [30, 4]],           # 1s + bytes / 10
+        ("b", "a"): [[20, 1], [10, 2]],           # impossible slope
+    })
+    plan = model.begin(cluster, 0)
+    assert plan.estimate("reverse", "a", {"b": 100}, 0) == 2
+    assert plan.estimate("local", "b", {"b": 100}, 0) == 0
+    model.bind("pod", "b", {"a": 40, "c": 10}, 5)
+    assert model.plan.durations()["pod"] == 8
+    assert model.begin(cluster, 6).durations()["pod"] == 7
+    assert model.begin(cluster, 8).durations()["pod"] == 5
+    model.update("pod", {"a": 20}, 4, now=9)
+    assert model.begin(cluster, 9).durations()["pod"] == 4
+    model.observe({"a": 40}, "b", {
+        "started_at_epoch": 10, "transfer_seconds": 6, "remote_bytes": 40})
+    assert model.begin(cluster, 20).estimate("next", "b", {"a": 40}, 0) == 6
+
+
+def test_history_roundtrip_preserves_overlap_not_inflight_or_invalid_data():
+    model = TransferPredictor("shadow")
+    cluster = ClusterScenario("t", "", "")
+    model.begin(cluster, 0)
+    model.bind("pod", "b", {"a": 10}, 0)
+    for start in (1, 3):
+        model.observe({"a": 120}, "b", {
+            "started_at_epoch": start, "transfer_seconds": 10, "remote_bytes": 120})
+    data = json.loads(json.dumps(model.export_history(), allow_nan=False))
+    data["links"][0]["samples"].extend([[10, 0, 1], [2, float("nan"), 2], [1, 3, True]])
+    data["links"].extend([None, {"source": "b", "target": "b", "samples": [[1, 2, 3]]}])
+    restored = TransferPredictor("on")
+    restored.load_history(data)
+    restored.load_history(data)
+    assert restored.export_history() == model.export_history()
+    plan = restored.begin(cluster, 100)
+    assert not plan.pulls and not restored.tracked
+    assert plan.bandwidth("a", "b") == 20
+    assert restored.diagnostics("a", "b")["busy_periods"] == 1
+
+
+def test_sustained_directed_drift_discounts_stale_probe_but_not_one_outlier():
+    cluster = ClusterScenario("t", "", "", bandwidth_matrix={("a", "b"): 100})
+    predictor = TransferPredictor("on")
+    for i, duration in enumerate([1, 1, 1, 1, 1, 5, 5, 5]):
+        predictor.observe({"a": 100}, "b", {
+            "started_at_epoch": 1 + i * 10, "transfer_seconds": duration, "remote_bytes": 100})
+        if i == 5:
+            assert predictor.begin(cluster, 100).bandwidth("a", "b") == 100
+            assert not predictor.diagnostics("a", "b")["drift"]
+    assert predictor.begin(cluster, 110).bandwidth("a", "b") == 20
+    details = predictor.diagnostics("a", "b")
+    assert details["drift"] and 0 < details["confidence"] < 0.5
 
 
 def test_replay_does_not_see_later_arrivals_or_actual_durations():

@@ -2,6 +2,13 @@
 Chats/
 cluster.env
 
+# Private two-host evidence (node identifiers and cluster metadata).
+/results/physical-20261220/matched-*.json
+/results/physical-20261220/dev*-v2.json
+/results/physical-20261220/paired-summary.json
+/results/physical-20261220/console.png
+/results/archive/physical-fwps-v1-1220083449.zip
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

@@ -1,4 +1,6 @@
 from collections import Counter
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from kubernetes.client.rest import ApiException
@@ -121,3 +123,57 @@ def test_delete_ignoring_not_found_only_ignores_404():
     assert KubernetesExperiment.delete_ignoring_not_found(missing) is None
     with pytest.raises(ApiException):
         KubernetesExperiment.delete_ignoring_not_found(forbidden)
+
+
+def test_scheduler_readiness_waits_for_the_later_warm_profile_log(monkeypatch):
+    experiment = object.__new__(KubernetesExperiment)
+    experiment.apps = Mock()
+    experiment.core = Mock()
+    experiment.read_profile_configmap = Mock(return_value='{"profiles": {"cpu": {}}}')
+    experiment.wait_for_scheduler = Mock(
+        return_value=SimpleNamespace(metadata=SimpleNamespace(name="scheduler")))
+    experiment.core.read_namespaced_pod_log.side_effect = [
+        "[SCHED] Policy: Adaptive (adaptive)\n",
+        "[SCHED] Policy: Adaptive (adaptive)\n"
+        "[SCHED] Loaded 5 profile(s) from ConfigMap warm\n",
+    ]
+    monkeypatch.setattr("run_k8s_experiment.time.sleep", lambda _: None)
+
+    result = experiment.configure_scheduler("adaptive", 2026, "warm", "/data/warm.json")
+
+    assert result["warm_profile_loaded"] is True
+    assert experiment.core.read_namespaced_pod_log.call_count == 2
+    assert "from ConfigMap warm" in result["startup_log"]
+
+
+def test_calibration_readiness_allows_an_empty_profile(monkeypatch):
+    experiment = object.__new__(KubernetesExperiment)
+    experiment.apps = Mock()
+    experiment.core = Mock()
+    experiment.read_profile_configmap = Mock(return_value="")
+    experiment.wait_for_scheduler = Mock(
+        return_value=SimpleNamespace(metadata=SimpleNamespace(name="scheduler")))
+    experiment.core.read_namespaced_pod_log.return_value = "[SCHED] Policy: Calibration (calibrate)"
+
+    result = experiment.configure_scheduler("calibrate", 2026, "empty", "/data/empty.json")
+
+    assert result["warm_profile_loaded"] is False
+    assert experiment.core.read_namespaced_pod_log.call_count == 1
+
+
+def test_scheduler_readiness_rejects_a_missing_or_wrong_warm_profile(monkeypatch):
+    experiment = object.__new__(KubernetesExperiment)
+    experiment.apps = Mock()
+    experiment.core = Mock()
+    experiment.read_profile_configmap = Mock(return_value='{"profiles": {"cpu": {}}}')
+    experiment.wait_for_scheduler = Mock(
+        return_value=SimpleNamespace(metadata=SimpleNamespace(name="scheduler")))
+    experiment.core.read_namespaced_pod_log.return_value = (
+        "[SCHED] Policy: Adaptive (adaptive)\n"
+        "[SCHED] Loaded 5 profile(s) from ConfigMap wrong\n")
+    clock = iter([0, 0, 91])
+    monkeypatch.setattr("run_k8s_experiment.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("run_k8s_experiment.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="required warm profiles"):
+        experiment.configure_scheduler("adaptive", 2026, "warm", "/data/warm.json")

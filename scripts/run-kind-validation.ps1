@@ -4,6 +4,7 @@ param(
     [int]$Seed = 2026,
     [string[]]$Policies = @(),
     [string]$ResultDirectory = "results\kind-validation",
+    [string]$ProfilesFile = "clusters\kind_profiles.yaml",
     [switch]$SkipBuild
 )
 
@@ -14,6 +15,7 @@ param(
 # The analyzer then gates integrity and compares live and twin results.
 
 $ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -29,6 +31,10 @@ $Policies = @($Policies | ForEach-Object { $_ -split "," } |
     ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not (Test-Path $python)) { throw "Python virtual environment not found at $python" }
 if ($Repetitions -lt 1) { throw "Repetitions must be at least 1" }
+$profilesPath = [System.IO.Path]::GetFullPath((Join-Path $root $ProfilesFile))
+$clusterName = & $python -c "import sys; from pathlib import Path; from kind_lab import load_document; print(load_document(Path(sys.argv[1])).get('cluster_name', 'ts-cluster'))" $profilesPath
+if ($LASTEXITCODE -ne 0) { throw "Cannot read Kind profiles: $profilesPath" }
+$clusterName = $clusterName.Trim()
 
 function Invoke-Checked {
     param([Parameter(Mandatory = $true)][string]$Command,
@@ -58,10 +64,10 @@ New-Item -ItemType Directory -Force -Path $resultDirectory | Out-Null
 
 foreach ($profileName in $Profiles) {
     Write-Host "=== Creating emulated Kind profile: $profileName ==="
-    Invoke-Checked $python @("kind_lab.py", "create", $profileName,
+    Invoke-Checked $python @("kind_lab.py", "--profiles", $profilesPath, "create", $profileName,
         "--record", (Join-Path $resultDirectory "$profileName-cluster.json"))
     foreach ($image in $images) {
-        Invoke-Checked kind @("load", "docker-image", $image, "--name", "ts-cluster")
+        Invoke-Checked kind @("load", "docker-image", $image, "--name", $clusterName)
     }
     Invoke-Checked kubectl @("apply", "-k", ".")
     foreach ($deployment in @("ts-controller", "ts-scheduler")) {
@@ -78,6 +84,7 @@ foreach ($profileName in $Profiles) {
     if ($Policies.Count -gt 0) { $harnessArguments += @("--policies") + $Policies }
     Invoke-Checked $python $harnessArguments
     Invoke-Checked $python @("kind_twin_predict.py", $output)
+    Invoke-Checked $python @("kind_twin_predict.py", $output, "--slot-release", "measured")
 }
 
 $analyzeArguments = @("analyze_kind_validation.py", "--results-dir", $resultDirectory,

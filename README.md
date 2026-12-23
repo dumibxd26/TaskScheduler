@@ -394,6 +394,12 @@ or `make kind-validation`. For every profile this:
 
 and finally `analyze_kind_validation.py` checks integrity and writes
 `summary.{json,md}`. A full matrix takes about ten hours on an i5-8300H.
+The runner also generates the measured-slot-release twin automatically.
+For isolated reruns, `-ProfilesFile` accepts a copied profile document with
+a unique `cluster_name`; use a dedicated `KUBECONFIG` and result directory
+to preserve existing clusters and evidence. Before submitting a warm trial,
+the harness now waits for the exact ConfigMap load confirmation, not just
+the earlier policy banner, and records its startup log.
 Twin predictions that also model the measured completion-to-rebind latency
 are produced with `python kind_twin_predict.py results/kind-validation/<profile>.json
 --slot-release measured` (written to `<profile>-twin-release.json`) and are
@@ -432,6 +438,11 @@ analyzer and the evidence synthesis.
 
 ## Documentation
 
+- Independent Ryzen 7 PRO 8840HS / 64 GiB replication:
+  [current-PC run report](results/ryzen-HS/RUNS.md) and
+  [cross-computer comparison](results/ryzen-HS/COMPARISON.md).
+  The earlier i5 tables above are preserved; live policy advantages are
+  not equally strong on the new host.
 - `thesis/thesis.pdf` - the dissertation (introduction, state of the art,
   architecture, evaluation, limitations).
 - `ENGINEERING_JOURNAL.md` - what was done, step by step, with examples,

@@ -393,6 +393,7 @@ class KubernetesExperiment:
             raise
 
     def configure_scheduler(self, policy, seed, configmap, profile_path):
+        requires_warm_profile = bool(self.read_profile_configmap(configmap))
         patch = {
             "spec": {
                 "template": {
@@ -421,22 +422,30 @@ class KubernetesExperiment:
         pod = self.wait_for_scheduler()
         deadline = time.monotonic() + 90
         log_text = ""
+        loaded = False
         while time.monotonic() < deadline:
             log_text = self.core.read_namespaced_pod_log(
                 pod.metadata.name, SCHEDULER_NAMESPACE)
-            if f"Policy: " in log_text and f"({policy})" in log_text:
+            loaded = any(
+                line.startswith("[SCHED] Loaded ")
+                and line.endswith(f"from ConfigMap {configmap}")
+                for line in log_text.splitlines()
+            )
+            if (f"Policy: " in log_text and f"({policy})" in log_text
+                    and (not requires_warm_profile or loaded)):
                 break
             time.sleep(1)
         else:
             raise RuntimeError(
-                f"scheduler did not start requested policy {policy}: {log_text}")
-        loaded = "Loaded" in log_text and configmap in log_text
+                f"scheduler did not confirm requested policy {policy} "
+                f"and required warm profiles from {configmap}: {log_text}")
         configuration = {
             "pod": pod.metadata.name,
             "policy": policy,
             "profile_configmap": configmap,
             "profile_path": profile_path,
             "warm_profile_loaded": loaded,
+            "startup_log": log_text,
         }
         if policy.startswith("legacy"):
             configuration["legacy_weights"] = asdict(
